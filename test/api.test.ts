@@ -52,6 +52,14 @@ describe('曲の登録と名寄せ', () => {
     expect(live.body.id).toBe(studio.body.id)
   })
 
+  it('末尾に価格が付いた配信名も同じ曲になる', async () => {
+    const artist = uniqueArtist()
+    const base = await register('黒毛和牛上塩タン焼680円', artist)
+    const variant = await register('黒毛和牛上塩タン焼735円', artist)
+    expect(variant.body.id).toBe(base.body.id)
+    expect(variant.body.created).toBe(false)
+  })
+
   it('同じ曲名でもアーティストが違えば別の曲', async () => {
     const a = await register('糸', uniqueArtist())
     const b = await register('糸', uniqueArtist())

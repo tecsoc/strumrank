@@ -70,6 +70,9 @@ export function normalizeTitle(title: string): string {
       .replace(DASHED_WHOLE, '')
       .trim()
   }
+  // iTunes では「黒毛和牛上塩タン焼680円」と「…735円」が大塚 愛名義で配信される。
+  // 金額が曲名の一部である他の曲（「つくね70円」など）はそのまま残す。
+  s = s.replace(/^黒毛和牛上塩タン焼\s*(?:680|735)\s*円$/u, '黒毛和牛上塩タン焼')
   return compact(s, original)
 }
 
