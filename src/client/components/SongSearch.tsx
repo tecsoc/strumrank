@@ -63,7 +63,14 @@ export function SongSearch() {
   const resolved = useQuery({
     queryKey: ['resolve', candidates.map((c) => c.itunesTrackId)],
     queryFn: () =>
-      api.resolve(candidates.map(({ itunesTrackId, title, artist }) => ({ itunesTrackId, title, artist }))),
+      api.resolve(
+        candidates.map(({ itunesTrackId, title, artist, titleVariants }) => ({
+          itunesTrackId,
+          title,
+          artist,
+          titleVariants,
+        })),
+      ),
     enabled: candidates.length > 0,
     placeholderData: keepPreviousData,
   })
@@ -76,6 +83,7 @@ export function SongSearch() {
           itunesTrackId: c.itunesTrackId,
           title: c.title,
           artist: c.artist,
+          titleVariants: c.titleVariants,
           artworkUrl: c.artworkUrl,
           appleMusicUrl: c.appleMusicUrl,
           durationMs: c.durationMs,

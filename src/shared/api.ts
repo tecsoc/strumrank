@@ -32,6 +32,7 @@ export type RegisterSongInput = {
   itunesTrackId: number
   title: string
   artist: string
+  titleVariants?: { title: string; artist: string }[]
   artworkUrl?: string
   appleMusicUrl?: string
   durationMs?: number

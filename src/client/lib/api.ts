@@ -39,6 +39,12 @@ export const api = {
   unlike: (id: number) => request<SongResponse>(`/songs/${id}/like`, { method: 'DELETE' }),
   register: (input: RegisterSongInput) =>
     request<{ id: number; created: boolean }>('/songs', { method: 'POST', body: JSON.stringify(input) }),
-  resolve: (items: { itunesTrackId: number; title: string; artist: string }[]) =>
-    request<ResolveResponse>('/songs/resolve', { method: 'POST', body: JSON.stringify({ items }) }),
+  resolve: (
+    items: {
+      itunesTrackId: number
+      title: string
+      artist: string
+      titleVariants?: { title: string; artist: string }[]
+    }[],
+  ) => request<ResolveResponse>('/songs/resolve', { method: 'POST', body: JSON.stringify({ items }) }),
 }

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
 import type { RankingResponse, RegisterSongInput, ResolveResponse, SongResponse } from '../shared/api'
 import { MAX_LEVEL, type Sort } from '../shared/levels'
-import { normalizeArtist, normalizeTitle } from '../shared/normalize'
+import { arePriceTitleVariants, normalizeArtist, normalizeTitle, priceTitlePrefix } from '../shared/normalize'
 import type { Db } from './db/client'
 import { likes, songSources, songs, votes } from './db/schema'
 import { MAX_PER_SONG_PER_IP, MAX_PER_SONG_PER_SUBNET } from './voter'
@@ -105,6 +105,25 @@ async function findByNormKey(db: Db, artistNorm: string, titleNorm: string): Pro
   return row.mergedInto === null ? row.id : resolveId(db, row.mergedInto)
 }
 
+/** Find an older catalog row whose title differs only by a trailing price amount. */
+async function findByPriceVariant(db: Db, artistNorm: string, title: string): Promise<number | null> {
+  const prefix = priceTitlePrefix(title)
+  if (!prefix) return null
+  const rows = await db
+    .select({ id: songs.id, title: songs.title, titleNorm: songs.titleNorm, mergedInto: songs.mergedInto })
+    .from(songs)
+    .where(and(eq(songs.artistNorm, artistNorm), sql`substr(${songs.titleNorm}, 1, length(${prefix})) = ${prefix}`))
+    .orderBy(asc(songs.id))
+    .limit(RESOLVE_LIMIT)
+  for (const row of rows) {
+    if (row.titleNorm !== prefix && !arePriceTitleVariants(row.title, title)) continue
+    if (row.mergedInto === null) return row.id
+    const resolved = await resolveId(db, row.mergedInto)
+    if (resolved !== null) return resolved
+  }
+  return null
+}
+
 /**
  * 曲を登録する。registeredBy（登録した投票者）を渡すと、新しい曲を作るときに1日の登録数の上限をかける。
  * 既存の曲への紐づけ（created: false）は上限に数えない。上限に当たったら CAPPED を返す。
@@ -133,9 +152,12 @@ export async function registerSong(
     if (resolved) return { id: resolved.id, created: false }
   }
 
-  const titleNorm = normalizeTitle(input.title)
   const artistNorm = normalizeArtist(input.artist)
-  const existing = await findByNormKey(db, artistNorm, titleNorm)
+  // Client-supplied sibling titles are presentation hints, not trusted evidence.
+  // Keep the source title intact; findByPriceVariant uses existing catalog rows as evidence.
+  const titleNorm = normalizeTitle(input.title)
+  const existing =
+    (await findByNormKey(db, artistNorm, titleNorm)) ?? (await findByPriceVariant(db, artistNorm, input.title))
   if (existing !== null) {
     await db.insert(songSources).values({ provider: 'itunes', externalId, songId: existing }).onConflictDoNothing()
     return { id: existing, created: false }
@@ -171,7 +193,12 @@ export async function registerSong(
 /** iTunes の検索結果のうち登録済みのものを、曲 ID に対応づける（1回のバッチで引く） */
 export async function resolveSongs(
   db: Db,
-  items: { itunesTrackId: number; title: string; artist: string }[],
+  items: {
+    itunesTrackId: number
+    title: string
+    artist: string
+    titleVariants?: { title: string; artist: string }[]
+  }[],
 ): Promise<ResolveResponse> {
   if (items.length === 0) return {}
   const keyed = items.map((i) => ({
@@ -197,7 +224,31 @@ export async function resolveSongs(
       .where(or(...chunk.map((p) => and(eq(songs.artistNorm, p.artistNorm), eq(songs.titleNorm, p.titleNorm)))))
       .limit(RESOLVE_LIMIT),
   )
-  const [bySource, ...byNormChunks] = await db.batch([
+  const pricePairs = [
+    ...new Map(
+      items.flatMap((item) => {
+        const prefix = priceTitlePrefix(item.title)
+        if (!prefix) return []
+        const artistNorm = normalizeArtist(item.artist)
+        return [[`${artistNorm}\u0000${prefix}`, { artistNorm, prefix }] as const]
+      }),
+    ).values(),
+  ]
+  const priceQueries = pricePairs.map(({ artistNorm, prefix }) =>
+    db
+      .select({
+        id: songs.id,
+        title: songs.title,
+        titleNorm: songs.titleNorm,
+        artistNorm: songs.artistNorm,
+        mergedInto: songs.mergedInto,
+      })
+      .from(songs)
+      .where(and(eq(songs.artistNorm, artistNorm), sql`substr(${songs.titleNorm}, 1, length(${prefix})) = ${prefix}`))
+      .orderBy(asc(songs.id))
+      .limit(RESOLVE_LIMIT),
+  )
+  const [bySource, ...lookupChunks] = await db.batch([
     db
       .select({ externalId: songSources.externalId, songId: songSources.songId, mergedInto: songs.mergedInto })
       .from(songSources)
@@ -213,7 +264,10 @@ export async function resolveSongs(
       )
       .limit(RESOLVE_LIMIT),
     ...byNormQueries,
+    ...priceQueries,
   ])
+  const byNormChunks = lookupChunks.slice(0, byNormQueries.length)
+  const byPriceChunks = lookupChunks.slice(byNormQueries.length)
   const byNorm = byNormChunks.flat() as {
     id: number
     artistNorm: string
@@ -230,9 +284,29 @@ export async function resolveSongs(
     if (r.mergedInto === null) normMap.set(key, r.id)
     else if (!normMap.has(key)) normMap.set(key, r.mergedInto)
   }
+  const byPrice = byPriceChunks.flat() as {
+    id: number
+    title: string
+    titleNorm: string
+    artistNorm: string
+    mergedInto: number | null
+  }[]
+  const priceMap = new Map<string, number>()
+  for (const row of byPrice) {
+    for (const item of items) {
+      const externalId = String(item.itunesTrackId)
+      const prefix = priceTitlePrefix(item.title)
+      if (
+        normalizeArtist(item.artist) !== row.artistNorm ||
+        (row.titleNorm !== prefix && !arePriceTitleVariants(item.title, row.title))
+      )
+        continue
+      if (!priceMap.has(externalId)) priceMap.set(externalId, row.mergedInto ?? row.id)
+    }
+  }
   const result: ResolveResponse = {}
   for (const k of keyed) {
-    const id = sourceMap.get(k.externalId) ?? normMap.get(k.key)
+    const id = sourceMap.get(k.externalId) ?? normMap.get(k.key) ?? priceMap.get(k.externalId)
     if (id !== undefined) result[k.externalId] = id
   }
   return result

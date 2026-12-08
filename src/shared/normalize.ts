@@ -57,9 +57,8 @@ function compact(s: string, fallback: string): string {
   return out.length > 0 ? out : fallback.replace(/\s+/g, '')
 }
 
-export function normalizeTitle(title: string): string {
-  const original = base(title)
-  let s = stripFeaturing(original)
+function withoutRecordingSuffix(title: string): string {
+  let s = stripFeaturing(base(title))
   // 「(Live) - Remastered」のように付記が重なる場合に備えて繰り返す
   for (let prev = ''; prev !== s; ) {
     prev = s
@@ -70,9 +69,40 @@ export function normalizeTitle(title: string): string {
       .replace(DASHED_WHOLE, '')
       .trim()
   }
-  // iTunes では「黒毛和牛上塩タン焼680円」と「…735円」が大塚 愛名義で配信される。
-  // 金額が曲名の一部である他の曲（「つくね70円」など）はそのまま残す。
-  s = s.replace(/^黒毛和牛上塩タン焼\s*(?:680|735)\s*円$/u, '黒毛和牛上塩タン焼')
+  return s
+}
+
+const CURRENCY_SUFFIX = /^(.*?)(\d+(?:[.,]\d+)?)\s*(円|yen|¥|usd|\$|eur|€|gbp|£)$/iu
+
+function priceSuffix(title: string): { prefix: string; amount: string; currency: string } | null {
+  const match = CURRENCY_SUFFIX.exec(withoutRecordingSuffix(title))
+  const prefix = match?.[1]
+  const amount = match?.[2]
+  const currency = match?.[3]
+  if (!prefix || !amount || !currency || compact(prefix, prefix).length < 2) return null
+  return { prefix: compact(prefix, prefix), amount, currency: currency.toLowerCase() }
+}
+
+export function priceTitlePrefix(title: string): string | null {
+  return priceSuffix(title)?.prefix ?? null
+}
+
+/** True only when two titles share all text except a different trailing currency amount. */
+export function arePriceTitleVariants(left: string, right: string): boolean {
+  const a = priceSuffix(left)
+  const b = priceSuffix(right)
+  return a !== null && b !== null && a.prefix === b.prefix && a.currency === b.currency && a.amount !== b.amount
+}
+
+/**
+ * A trailing amount remains part of a title unless iTunes returned another
+ * title with the same artist and prefix but a different amount.
+ */
+export function normalizeTitle(title: string, relatedTitles: readonly string[] = []): string {
+  const original = base(title)
+  let s = withoutRecordingSuffix(title)
+  const amount = priceSuffix(s)
+  if (amount && relatedTitles.some((related) => arePriceTitleVariants(s, related))) s = amount.prefix
   return compact(s, original)
 }
 

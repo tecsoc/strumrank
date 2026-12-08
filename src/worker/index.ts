@@ -45,6 +45,10 @@ const registerSchema = z.object({
   itunesTrackId: z.number().int().positive(),
   title: z.string().trim().min(1).max(200),
   artist: z.string().trim().min(1).max(200),
+  titleVariants: z
+    .array(z.object({ title: z.string().trim().min(1).max(200), artist: z.string().trim().min(1).max(200) }))
+    .max(10)
+    .optional(),
   artworkUrl: appleUrl(/^[a-z0-9-]+\.mzstatic\.com$/).optional(),
   appleMusicUrl: appleUrl(/^(music|itunes)\.apple\.com$/).optional(),
   durationMs: z
@@ -62,6 +66,10 @@ const resolveSchema = z.object({
         itunesTrackId: z.number().int().positive(),
         title: z.string().max(200),
         artist: z.string().max(200),
+        titleVariants: z
+          .array(z.object({ title: z.string().max(200), artist: z.string().max(200) }))
+          .max(10)
+          .optional(),
       }),
     )
     .max(50),
