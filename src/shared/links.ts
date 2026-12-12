@@ -1,7 +1,13 @@
 // 外部サービスへの検索リンク。歌詞・コード譜の本文は自サイトに載せず、リンクだけにする。
 
-export function spotifySearchUrl(title: string, artist: string): string {
-  return `https://open.spotify.com/search/${encodeURIComponent(`${title} ${artist}`)}`
+export function spotifySearchUrl(
+  title: string,
+  artist: string,
+  userAgent: string = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+): string {
+  const mobile = /(iPhone|iPad|iPod|Android)/i.test(userAgent)
+  const resultsPath = mobile ? 'results/' : ''
+  return `https://open.spotify.com/search/${resultsPath}${encodeURIComponent(`${title} ${artist}`)}`
 }
 
 export function ufretSearchUrl(title: string): string {
