@@ -11,6 +11,12 @@ const uniqueArtist = () => `sec-${++seq}-${Math.random().toString(36).slice(2, 8
 const uniqueIp = () => `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${(seq++ % 200) + 1}`
 const trackId = () => Math.floor(Math.random() * 1e9) + 1
 
+async function verifiedVoters(ip: string, count: number) {
+  const cookies = []
+  for (let i = 0; i < count; i++) cookies.push(await verifiedVoter(ORIGIN, ip))
+  return cookies
+}
+
 function call(path: string, init: RequestInit & { cookie?: string } = {}) {
   const headers = new Headers(init.headers)
   headers.set('Origin', ORIGIN)
@@ -47,11 +53,7 @@ describe('曲の登録（S1）', () => {
     const ip = uniqueIp()
     const artist = uniqueArtist()
     const perVoter = MAX_REGISTRATIONS_PER_VOTER_PER_DAY
-    const voters = await Promise.all(
-      Array.from({ length: Math.ceil(MAX_REGISTRATIONS_PER_IP_PER_DAY / perVoter) + 1 }, () =>
-        verifiedVoter(ORIGIN, ip),
-      ),
-    )
+    const voters = await verifiedVoters(ip, Math.ceil(MAX_REGISTRATIONS_PER_IP_PER_DAY / perVoter) + 1)
     let created = 0
     let capped = 0
     for (const [v, cookie] of voters.entries()) {
@@ -71,7 +73,7 @@ describe('1曲あたりの回線上限は同時に送っても破れない（S2�
     const ip = uniqueIp()
     const songRes = await register(voter(31), '同時投票の曲', uniqueArtist())
     const { id } = (await songRes.json()) as { id: number }
-    const cookies = await Promise.all(Array.from({ length: 6 }, () => verifiedVoter(ORIGIN, ip)))
+    const cookies = await verifiedVoters(ip, 6)
     const results = await Promise.all(
       cookies.map((cookie) =>
         call(`/api/songs/${id}/vote`, { method: 'PUT', cookie, body: JSON.stringify({ level: 2 }) }),

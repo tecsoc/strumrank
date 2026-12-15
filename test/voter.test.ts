@@ -84,7 +84,7 @@ describe('署名付きの投票者 ID', () => {
     const other = crypto.randomUUID()
     expect(await verifyVoterCookie(SECRET, id)).toBeNull()
     expect(await verifyVoterCookie(SECRET, `${other}${signed.slice(id.length)}`)).toBeNull()
-    expect(await verifyVoterCookie(SECRET, `${signed.slice(0, -1)}A`)).toBeNull()
+    expect(await verifyVoterCookie(SECRET, `${signed.slice(0, -1)}${signed.endsWith('A') ? 'E' : 'A'}`)).toBeNull()
     expect(await verifyVoterCookie('another-secret', signed)).toBeNull()
     expect(await verifyVoterCookie(SECRET, undefined)).toBeNull()
   })

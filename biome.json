@@ -4,6 +4,7 @@
     "includes": [
       "**",
       "!dist",
+      "!.cloudflare",
       "!.wrangler",
       "!drizzle/meta",
       "!src/client/routeTree.gen.ts",
