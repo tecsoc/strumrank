@@ -3,7 +3,7 @@ import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { SongDetail } from '../../shared/api'
 import { safeSpotifyTrackUrl, spotifySearchUrl } from '../../shared/links'
 import { hasAppleMusicTrackId } from '../../shared/spotify-identity'
-import { spotifyQuery } from '../lib/spotify'
+import { spotifyQuery, startSpotifyClick } from '../lib/spotify'
 
 // スマホでもクリックの瞬間にタブを確保し、照合が終わってから行き先を決める。
 function openWaitingTab(): Window | null {
@@ -84,10 +84,12 @@ export function SpotifyLink({ song }: { song: SongDetail }) {
 
     const tab = openWaitingTab()
     setChecking(true)
+    const lookup = startSpotifyClick(client, song)
     const finish = (destination: string | null) => {
       if (pending.current !== finish) return
       pending.current = null
       window.clearTimeout(timeout)
+      if (!destination || destination === search) lookup.cancel()
       setChecking(false)
       if (destination) visit(tab, destination)
       else if (tab && stillWaiting(tab)) tab.close()
@@ -95,7 +97,7 @@ export function SpotifyLink({ song }: { song: SongDetail }) {
     // 登録時のアルバム照合が続いていてもクリックでは長く待たせない。
     const timeout = window.setTimeout(() => finish(search), 3_000)
     pending.current = finish
-    void client.fetchQuery(query).then(
+    void lookup.result.then(
       (resolved) => finish(safeSpotifyTrackUrl(resolved) ?? search),
       () => finish(search),
     )

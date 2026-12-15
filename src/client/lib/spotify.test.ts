@@ -1,11 +1,10 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveSpotifyForRegistration, resolveSpotifyTrack } from '../../shared/spotify-resolver'
-import { prefetchRegisteredSpotify, spotifyQuery } from './spotify'
+import { resolveSpotifyForRegistration } from '../../shared/spotify-resolver'
+import { prefetchRegisteredSpotify, spotifyQuery, startSpotifyClick } from './spotify'
 
 vi.mock('../../shared/spotify-resolver', () => ({
   resolveSpotifyForRegistration: vi.fn(),
-  resolveSpotifyTrack: vi.fn(),
 }))
 
 const song = {
@@ -45,21 +44,57 @@ describe('曲詳細の Spotify 照合', () => {
     const observer = new QueryObserver(client, { ...spotifyQuery(song), enabled: false })
     observer.subscribe(() => {})()
     const unsubscribe = observer.subscribe(() => {})
-    const click = client.fetchQuery(spotifyQuery(song))
+    const click = startSpotifyClick(client, song)
+    click.cancel()
     complete(url)
-    await expect(click).resolves.toBe(url)
+    await expect(click.result).resolves.toBe(url)
     expect(observer.getCurrentResult().data).toBe(url)
-    expect(resolveSpotifyTrack).not.toHaveBeenCalled()
+    expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(1)
     unsubscribe()
   })
 
-  it('失敗を連打で再試行せず、別の録音をキャッシュと取り違えない', async () => {
-    vi.mocked(resolveSpotifyTrack).mockResolvedValueOnce(null).mockResolvedValueOnce(url)
-    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBeNull()
-    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBeNull()
+  it('クリックは登録と同じ厳格な照合を3秒上限で実行し、成功した URL のみ再利用する', async () => {
+    vi.mocked(resolveSpotifyForRegistration).mockResolvedValueOnce(url).mockResolvedValueOnce(null)
+    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBe(url)
+    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBe(url)
+    expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(1)
+    const [input, signal, , timeout] = vi.mocked(resolveSpotifyForRegistration).mock.calls[0] ?? []
+    expect(input).toEqual({ title: song.title, artist: song.artist, appleMusicUrl: song.appleMusicUrl })
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(timeout).toBe(3_000)
     await expect(
       client.fetchQuery(spotifyQuery({ ...song, appleMusicUrl: 'https://music.apple.com/jp/song/test/124' })),
-    ).resolves.toBe(url)
-    expect(resolveSpotifyTrack).toHaveBeenCalledTimes(2)
+    ).resolves.toBeNull()
+    expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(2)
+  })
+
+  it('画面を離れたらクリックで開始した通信だけを中断し、戻った後に再照合できる', async () => {
+    vi.mocked(resolveSpotifyForRegistration)
+      .mockImplementationOnce(
+        (_, signal) =>
+          new Promise((resolve) => {
+            signal?.addEventListener('abort', () => resolve(null), { once: true })
+          }),
+      )
+      .mockResolvedValueOnce(url)
+    const click = startSpotifyClick(client, song)
+    const stopped = click.result.catch(() => null)
+    await vi.waitFor(() => expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(1))
+    click.cancel()
+    await expect(stopped).resolves.toBeNull()
+    expect(vi.mocked(resolveSpotifyForRegistration).mock.calls[0]?.[1]?.aborted).toBe(true)
+    await expect(startSpotifyClick(client, song).result).resolves.toBe(url)
+    expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(2)
+  })
+
+  it('未確定や不正な URL は成功キャッシュとして再利用しない', async () => {
+    vi.mocked(resolveSpotifyForRegistration)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('https://example.com/track/invalid')
+      .mockResolvedValueOnce(url)
+    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBeNull()
+    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBeNull()
+    await expect(client.fetchQuery(spotifyQuery(song))).resolves.toBe(url)
+    expect(resolveSpotifyForRegistration).toHaveBeenCalledTimes(3)
   })
 })

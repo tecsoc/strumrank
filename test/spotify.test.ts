@@ -64,26 +64,28 @@ describe('名寄せのついでに Spotify の曲ページを保存する', () =
     expect((await getRow(id))?.spotifyUrl).toBe(own)
   })
 
-  it('補完の制限エラーで名寄せの再試行や追加の照会が起きない', async () => {
+  it('Apple 曲 ID がある場合は MusicBrainz だけを照会し、作品一致のリンクを保存しない', async () => {
     const id = await register('照合の制限', uniqueArtist())
     await db
       .update(songs)
       .set({ appleMusicUrl: 'https://music.apple.com/jp/album/test/900?i=123' })
       .where(eq(songs.id, id))
-    const deps = mb({ rec: [{ work: { id: 'work-429' } }] })
+    const deps = mb({
+      rec: [{ work: { id: 'work-429' } }, { url: { resource: `https://open.spotify.com/track/${TRACK}` } }],
+    })
     const calls: string[] = []
     const lookup: Deps = {
       ...deps,
       fetch: async (request, init) => {
         const url = new URL(String(request))
-        if (url.hostname === 'musicbrainz.org') return deps.fetch(request, init)
         calls.push(url.hostname)
-        return new Response(null, { status: 429 })
+        if (url.hostname !== 'musicbrainz.org') throw new Error('unexpected external request')
+        return deps.fetch(request, init)
       },
     }
     await enrichSong(db, id, lookup)
     await enrichSong(db, id, lookup)
-    expect(calls).toEqual(['itunes.apple.com'])
+    expect(calls).toEqual(['musicbrainz.org', 'musicbrainz.org'])
     expect(await getRow(id)).toMatchObject({ mbStatus: 'done', mbWorkId: 'work-429', mbAttempts: 0, spotifyUrl: null })
   })
 
@@ -102,7 +104,7 @@ describe('名寄せのついでに Spotify の曲ページを保存する', () =
     expect(lookups[0]).toContain('inc=work-rels+url-rels')
   })
 
-  it('work が無い recording に付いていた Spotify も採用する（問い合わせは増やさない）', async () => {
+  it('別の recording の Spotify を work と組み合わせない', async () => {
     const id = await register('ドライフラワー', uniqueArtist())
     const lookups: string[] = []
     await enrichSong(
@@ -114,7 +116,34 @@ describe('名寄せのついでに Spotify の曲ページを保存する', () =
       ),
     )
     expect(lookups).toHaveLength(2)
-    expect((await getRow(id))?.spotifyUrl).toBe(`https://open.spotify.com/track/${TRACK}`)
+    expect(await getRow(id)).toMatchObject({ mbWorkId: 'w-dry', mbStatus: 'done', spotifyUrl: null })
+  })
+
+  it('work のある recording 自身の Spotify を採用する', async () => {
+    const id = await register('別録音', uniqueArtist())
+    const own = 'https://open.spotify.com/track/AAAAAAAAAAAAAAAAAAAAAA'
+    await enrichSong(
+      db,
+      id,
+      mb({
+        a: [{ url: { resource: `https://open.spotify.com/track/${TRACK}` } }],
+        b: [{ work: { id: 'w-own' } }, { url: { resource: own } }],
+      }),
+    )
+    expect(await getRow(id)).toMatchObject({ mbWorkId: 'w-own', spotifyUrl: own })
+  })
+
+  it('work の無い候補の Spotify が競合したら保存しない', async () => {
+    const id = await register('競合する録音', uniqueArtist())
+    await enrichSong(
+      db,
+      id,
+      mb({
+        a: [{ url: { resource: `https://open.spotify.com/track/${TRACK}` } }],
+        b: [{ url: { resource: 'https://open.spotify.com/track/AAAAAAAAAAAAAAAAAAAAAA' } }],
+      }),
+    )
+    expect(await getRow(id)).toMatchObject({ mbStatus: 'not_found', mbWorkId: null, spotifyUrl: null })
   })
 
   it('work が見つからなくても Spotify は保存する', async () => {

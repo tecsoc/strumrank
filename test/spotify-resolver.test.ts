@@ -94,7 +94,7 @@ function mockFetch(
 }
 
 describe('Spotify track resolver', () => {
-  it('名寄せ時に MusicBrainz に情報がなければ、確認できたリンクを曲詳細に公開する', async () => {
+  it('Apple 曲 ID がある場合は MusicBrainz の作品一致だけで公開リンクを保存しない', async () => {
     const db = createDb(env.DB)
     const { id } = await registerSong(db, {
       itunesTrackId: 123,
@@ -102,16 +102,19 @@ describe('Spotify track resolver', () => {
       artist: '歌手',
       appleMusicUrl: appleUrl,
     })
-    const { fetcher, calls } = mockFetch()
+    const calls: string[] = []
     await enrichSong(db, id, {
       sleep: async () => {},
-      fetch: async (input, init) =>
-        new URL(String(input)).hostname === 'musicbrainz.org'
-          ? Response.json({ recordings: [] })
-          : fetcher(input, init),
+      fetch: async (input) => {
+        const url = new URL(String(input))
+        calls.push(url.hostname)
+        if (url.hostname !== 'musicbrainz.org') throw new Error('unexpected request')
+        if (url.pathname.endsWith('/recording')) return Response.json({ recordings: [{ id: 'rec', score: 100 }] })
+        return Response.json({ relations: [{ work: { id: 'work' } }, { url: { resource: spotifyUrl } }] })
+      },
     })
-    expect(await getSong(db, id, null)).toMatchObject({ song: { spotifyUrl } })
-    expect(calls).toHaveLength(4)
+    expect(calls).toEqual(['musicbrainz.org', 'musicbrainz.org'])
+    expect(await getSong(db, id, null)).toMatchObject({ song: { spotifyUrl: null } })
   })
 
   it('登録時は同じ時間でも複数の録音候補がある曲を確定しない', async () => {
@@ -224,6 +227,73 @@ describe('Spotify track resolver', () => {
       resolveSpotifyTrack({ title: '猫', artist: '歌手', appleMusicUrl: appleUrl }, undefined, fetcher),
     ).resolves.toBe(spotifyUrl)
     expect(calls.find((url) => url.pathname.endsWith('/track/search'))?.searchParams.get('searchText')).toBe('Cat')
+  })
+
+  it('日本盤で確認した和文タイトルだけを英語表記と並行照会し、曲検索を二重に行わない', async () => {
+    const { fetcher, calls } = mockFetch()
+    let release: () => void = () => {}
+    const pending = new Promise<void>((done) => {
+      release = done
+    })
+    let englishPending = false
+    let overlapping = false
+    const delayed: typeof fetch = async (resource, init) => {
+      const url = new URL(String(resource))
+      if (url.searchParams.get('country') === 'us') {
+        englishPending = true
+        await pending
+        englishPending = false
+      }
+      if (url.pathname === '/v1/track/search') {
+        overlapping = englishPending
+        release()
+      }
+      return fetcher(resource, init)
+    }
+    const wait = setTimeout(() => release(), 250)
+    try {
+      const song = { title: '花と猫！', artist: '歌手', appleMusicUrl: appleUrl }
+      await expect(resolveSpotifyForRegistration(song, undefined, delayed)).resolves.toBe(spotifyUrl)
+      expect(overlapping).toBe(true)
+      expect(
+        calls.filter((url) => url.pathname === '/v1/track/search').map((url) => url.searchParams.get('searchText')),
+      ).toEqual(['花と猫'])
+    } finally {
+      clearTimeout(wait)
+      release()
+    }
+  })
+
+  it('日本盤の歌手が異なる登録情報を外部の曲検索に送らない', async () => {
+    const { fetcher, calls } = mockFetch()
+    const song = { title: '花と猫！', artist: '別人', appleMusicUrl: appleUrl }
+    await expect(resolveSpotifyForRegistration(song, undefined, fetcher)).resolves.toBeNull()
+    expect(calls.map((url) => url.searchParams.get('country'))).toEqual(['jp'])
+  })
+
+  it('英語表記の照会が制限され、並行中の検索が応答しない場合も時間内で打ち切る', async () => {
+    const { fetcher, calls } = mockFetch({
+      statusFor: (url) => (url.searchParams.get('country') === 'us' ? 429 : undefined),
+    })
+    let aborted = false
+    const holdSearch: typeof fetch = async (resource, init) => {
+      const url = new URL(String(resource))
+      if (url.pathname !== '/v1/track/search') return fetcher(resource, init)
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            aborted = true
+            reject(new Error('aborted'))
+          },
+          { once: true },
+        )
+      })
+    }
+    const song = { title: '花と猫！', artist: '歌手', appleMusicUrl: appleUrl }
+    await expect(resolveSpotifyForRegistration(song, undefined, holdSearch, 100)).resolves.toBeNull()
+    expect(aborted).toBe(true)
+    expect(calls.every((url) => url.hostname === 'itunes.apple.com')).toBe(true)
   })
 
   it('stops registration matching on an upstream 429 before album fallback', async () => {

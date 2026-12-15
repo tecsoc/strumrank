@@ -1,5 +1,6 @@
 import { type QueryClient, queryOptions } from '@tanstack/react-query'
 import type { RegisterSongInput } from '../../shared/api'
+import { safeSpotifyTrackUrl } from '../../shared/links'
 import { extractAppleMusicTrackIds } from '../../shared/spotify-identity'
 
 type Track = { id: number; title: string; artist: string; appleMusicUrl?: string | null }
@@ -16,17 +17,31 @@ export function spotifyQuery(song: Track, registration = false) {
     queryFn: async (context) => {
       // 登録後の画面切り替えや StrictMode の再マウントで、登録用の照合まで中断しない。
       const signal = registration ? undefined : context.signal
-      const { resolveSpotifyForRegistration, resolveSpotifyTrack } = await import('../../shared/spotify-resolver')
+      const { resolveSpotifyForRegistration } = await import('../../shared/spotify-resolver')
       const track = { title, artist, appleMusicUrl }
-      if (!registration) return resolveSpotifyTrack(track, signal)
+      if (!registration) return safeSpotifyTrackUrl(await resolveSpotifyForRegistration(track, signal, fetch, 3_000))
       const result = registrationQueue.then(() => resolveSpotifyForRegistration(track))
       registrationQueue = result.catch(() => null)
-      return result
+      return safeSpotifyTrackUrl(await result)
     },
-    staleTime: 30_000,
+    staleTime: (query) => (safeSpotifyTrackUrl(query.state.data) ? 30_000 : 0),
     retry: false,
     networkMode: 'always',
   })
+}
+
+// 初回クリックが開始した照合だけを中断する。登録直後に進行中の照合は画面遷移に巻き込まない。
+export function startSpotifyClick(client: QueryClient, song: Track) {
+  const query = spotifyQuery(song)
+  const filter = { queryKey: query.queryKey, exact: true }
+  const shared = client.isFetching(filter) > 0
+  const result = client.fetchQuery(query)
+  return {
+    result,
+    cancel() {
+      if (!shared && client.isFetching(filter)) void client.cancelQueries(filter)
+    },
+  }
 }
 
 export function prefetchRegisteredSpotify(client: QueryClient, id: number, song: RegisterSongInput) {

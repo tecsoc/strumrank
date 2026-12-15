@@ -1,10 +1,6 @@
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
 import { safeSpotifyTrackUrl } from '../shared/links'
-import {
-  extractAppleMusicTrackIds,
-  hasAppleMusicTrackId,
-  resolveSpotifyForRegistration,
-} from '../shared/spotify-resolver'
+import { extractAppleMusicTrackIds, hasAppleMusicTrackId } from '../shared/spotify-identity'
 import type { Db } from './db/client'
 import { likes, songSources, songs, votes } from './db/schema'
 import { recomputeAggregates, recomputeLikes, resolveId } from './songs'
@@ -54,7 +50,7 @@ async function getJson<T>(deps: Deps, url: string): Promise<T> {
 
 /**
  * 曲名とアーティスト名から MusicBrainz の work ID と Spotify の曲ページを探す。
- * 問い合わせ回数を増やさないよう、work を見つけた時点で打ち切り、それまでに見た recording の Spotify URL を使う。
+ * work が見つかった recording の URL だけを採用する。work が無い場合は候補の URL が一致するときだけ使う。
  */
 export async function findRecordingMatch(
   title: string,
@@ -67,15 +63,16 @@ export async function findRecordingMatch(
     `${API}/recording?${new URLSearchParams({ query, fmt: 'json', limit: '5' })}`,
   )
   const candidates = (search.recordings ?? []).filter((r) => (r.score ?? 0) >= MIN_SCORE).slice(0, 2)
-  let spotifyUrl: string | null = null
+  const spotifyUrls = new Set<string>()
   for (const rec of candidates) {
     await deps.sleep(MIN_INTERVAL_MS)
     const detail = await getJson<RecordingResponse>(deps, `${API}/recording/${rec.id}?inc=work-rels+url-rels&fmt=json`)
-    spotifyUrl ??= spotifyTrackUrl(detail.relations)
+    const spotifyUrl = spotifyTrackUrl(detail.relations)
     const workId = detail.relations?.find((r) => r.work)?.work?.id
     if (workId) return { workId, spotifyUrl }
+    if (spotifyUrl) spotifyUrls.add(spotifyUrl)
   }
-  return { workId: null, spotifyUrl }
+  return { workId: null, spotifyUrl: spotifyUrls.size === 1 ? ([...spotifyUrls][0] ?? null) : null }
 }
 
 /** 曲名とアーティスト名から MusicBrainz の work ID を探す。見つからなければ null。 */
@@ -173,12 +170,8 @@ export async function enrichSong(db: Db, songId: number, deps: Deps = defaultDep
     await scheduleRetry(db, songId, song.mbAttempts, deps)
     return
   }
-  // 匿名の登録リクエストから Spotify URL は受け取らない。公開用は既存の名寄せで一度だけ照合する。
-  // 外部サービスの制限や障害は名寄せの成否・再試行に影響させない。
-  let candidate = match.spotifyUrl
-  if (!song.spotifyUrl && !candidate && !song.mbWorkId && hasAppleMusicTrackId(song.appleMusicUrl)) {
-    candidate = await resolveSpotifyForRegistration(song, undefined, deps.fetch).catch(() => null)
-  }
+  // Apple の録音が指定されている場合、MusicBrainz の作品一致だけでは直リンクを保存しない。
+  const candidate = hasAppleMusicTrackId(song.appleMusicUrl) ? null : match.spotifyUrl
   // 外部照会の待ち時間に他で保存されたリンクも保護する。
   const spotifyUrl = candidate ? sql`coalesce(${songs.spotifyUrl}, ${candidate})` : undefined
   const activeSong = and(eq(songs.id, songId), isNull(songs.mergedInto))

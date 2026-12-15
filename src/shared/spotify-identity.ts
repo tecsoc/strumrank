@@ -1,5 +1,12 @@
 import { safeAppleMusicUrl } from './links'
 
+export function sameAppleDisplayMetadata(left: string, right: string): boolean {
+  const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
+  const normalizedLeft = key(left)
+  const normalizedRight = key(right)
+  return normalizedLeft.length > 0 && normalizedRight.length > 0 && normalizedLeft === normalizedRight
+}
+
 export function extractAppleMusicTrackIds(
   value: string | null | undefined,
 ): { trackId: string; collectionId: string | null } | null {
