@@ -1,6 +1,6 @@
 // iTunes Search API はブラウザから直接呼ぶ（CORS 可）。
 // Workers から呼ぶと共有 IP のため 429 になりやすく、利用者ごとの IP に分散させる狙いもある。
-import type { RegisterSongInput } from '../../shared/api'
+import { MAX_SONG_NAME_LENGTH, type RegisterSongInput } from '../../shared/api'
 import { arePriceTitleVariants, isExcludedRecording, normalizeArtist, normalizeTitle } from '../../shared/normalize'
 
 type ItunesTrack = {
@@ -17,6 +17,10 @@ const MAX_CANDIDATES = 12
 
 export type Candidate = RegisterSongInput & { key: string; albums: string[] }
 
+function validName(name: string): boolean {
+  return typeof name === 'string' && name.length <= MAX_SONG_NAME_LENGTH && name.trim().length > 0
+}
+
 export async function searchItunes(term: string, signal?: AbortSignal): Promise<Candidate[]> {
   const params = new URLSearchParams({
     term,
@@ -30,7 +34,10 @@ export async function searchItunes(term: string, signal?: AbortSignal): Promise<
   if (!res.ok) throw new Error(res.status === 403 || res.status === 429 ? 'rate_limited' : 'search_failed')
   const { results } = (await res.json()) as { results: ItunesTrack[] }
 
-  const eligible = results.filter((track) => !isExcludedRecording(track.trackName))
+  // 1曲でも文字数の上限を超えると照合全体が失敗するので、別表記をまとめる前に除く
+  const eligible = results.filter(
+    (track) => validName(track.trackName) && validName(track.artistName) && !isExcludedRecording(track.trackName),
+  )
   const titleVariantsByTrack = new Map<number, { title: string; artist: string }[]>()
   for (let i = 0; i < eligible.length; i++) {
     const track = eligible[i]

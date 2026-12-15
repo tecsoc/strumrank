@@ -108,7 +108,7 @@ export function SpotifyLink({ song }: { song: SongDetail }) {
       href={direct ?? search}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex h-10 items-center gap-3 rounded-[8px] border-2 border-ink px-3 font-bold hover:bg-line/50"
+      className="inline-flex h-10 items-center gap-3 rounded-[8px] border-2 border-ink px-3 text-sm font-bold hover:bg-line/50"
       onClick={handleClick}
       aria-busy={checking}
     >

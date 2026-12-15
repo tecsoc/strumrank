@@ -4,6 +4,7 @@ import { csrf } from 'hono/csrf'
 import { createMiddleware } from 'hono/factory'
 import { secureHeaders } from 'hono/secure-headers'
 import { z } from 'zod'
+import { MAX_SONG_NAME_LENGTH } from '../shared/api'
 import { MAX_LEVEL, MIN_LEVEL, SORTS } from '../shared/levels'
 import { safeAppleMusicUrl } from '../shared/links'
 import { isExcludedRecording } from '../shared/normalize'
@@ -42,14 +43,16 @@ const rateLimit = (name: RateLimitName) =>
   })
 // iTunes の値をブラウザ経由で受け取るため、URL は Apple のドメインに限定する
 const appleUrl = (hosts: RegExp) => z.url({ protocol: /^https$/, hostname: hosts }).max(500)
+const registerName = z.string().trim().min(1).max(MAX_SONG_NAME_LENGTH)
+const resolveName = z.string().max(MAX_SONG_NAME_LENGTH)
 
 const registerSchema = z
   .object({
     itunesTrackId: z.number().int().positive(),
-    title: z.string().trim().min(1).max(200),
-    artist: z.string().trim().min(1).max(200),
+    title: registerName,
+    artist: registerName,
     titleVariants: z
-      .array(z.object({ title: z.string().trim().min(1).max(200), artist: z.string().trim().min(1).max(200) }))
+      .array(z.object({ title: registerName, artist: registerName }))
       .max(10)
       .optional(),
     artworkUrl: appleUrl(/^[a-z0-9-]+\.mzstatic\.com$/).optional(),
@@ -78,10 +81,10 @@ const resolveSchema = z.object({
     .array(
       z.object({
         itunesTrackId: z.number().int().positive(),
-        title: z.string().max(200),
-        artist: z.string().max(200),
+        title: resolveName,
+        artist: resolveName,
         titleVariants: z
-          .array(z.object({ title: z.string().max(200), artist: z.string().max(200) }))
+          .array(z.object({ title: resolveName, artist: resolveName }))
           .max(10)
           .optional(),
       }),

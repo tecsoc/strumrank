@@ -1,5 +1,8 @@
 // フロントと API で共有するリクエスト/レスポンスの型
 
+/** 曲名・アーティスト名それぞれの文字数上限 */
+export const MAX_SONG_NAME_LENGTH = 200
+
 export type SongSummary = {
   id: number
   title: string

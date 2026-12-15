@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { loadTurnstile, TURNSTILE_ACTION } from '../lib/turnstile'
 
 /**
@@ -17,7 +17,7 @@ export function VerifyGate({
   error: string | null
 }) {
   const titleId = useId()
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const widgetRef = useRef<HTMLDivElement>(null)
   const [loadError, setLoadError] = useState(false)
 
@@ -46,54 +46,39 @@ export function VerifyGate({
     }
   }, [siteKey])
 
-  // フォーカスをダイアログに移し、閉じたら元の要素へ戻す。Esc で閉じる
-  const onCancelRef = useRef(onCancel)
-  onCancelRef.current = onCancel
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null
-    dialogRef.current?.focus()
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancelRef.current()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      previous?.focus()
-    }
+  // DOM から外す前に閉じると、ブラウザが操作元にフォーカスを戻せる。
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    dialog?.showModal()
+    return () => dialog?.close()
   }, [])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-4 sm:items-center">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="w-full max-w-sm rounded-[6px] bg-paper p-5 text-ink shadow-lg outline-none"
-      >
-        <h2 id={titleId} className="font-bold">
-          投票の前に、ロボットでないことを確認します
-        </h2>
-        <p className="mt-1 text-sm text-muted">
-          自動投票を防ぐための確認です。通常は最初の1回だけですが、接続環境によってはときどき表示されます。
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onCancel={onCancel}
+      className="m-auto w-[calc(100%-2rem)] max-w-sm min-w-[min(100%,304px)] rounded-2xl bg-surface p-5 text-ink shadow-lg backdrop:bg-black/40"
+    >
+      <h1 id={titleId} className="text-lg font-bold">
+        ロボットでないことを確認します
+      </h1>
+      <p className="mt-1 text-sm text-muted">自動操作を防ぐための確認です。通常は初回だけ表示されます。</p>
+      <div ref={widgetRef} className={`grid justify-center ${loadError ? '' : 'mt-4 min-h-[65px]'}`} />
+      {(error || loadError) && (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {error ?? '確認を読み込めませんでした。通信状況を確認して、もう一度お試しください。'}
         </p>
-        <div ref={widgetRef} className="mt-4 min-h-[65px]" />
-        {(error || loadError) && (
-          <p role="alert" className="mt-2 text-sm text-danger">
-            {error ?? '確認を読み込めませんでした。通信状況を確認して、もう一度お試しください。'}
-          </p>
-        )}
-        <div className="mt-4 flex justify-end">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-full px-4 py-1.5 text-sm text-muted hover:text-ink"
-          >
-            やめる
-          </button>
-        </div>
+      )}
+      <div className="mt-4 flex justify-end">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="min-h-11 rounded-full px-4 text-sm font-bold text-muted hover:bg-tint hover:text-ink"
+        >
+          やめる
+        </button>
       </div>
-    </div>
+    </dialog>
   )
 }

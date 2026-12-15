@@ -1,14 +1,15 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { memo, useEffect, useId, useRef, useState } from 'react'
-import type { SongSummary } from '../../shared/api'
 import { levelLabel } from '../../shared/levels'
 import { ApiError, api } from '../lib/api'
 import { type Candidate, searchItunes } from '../lib/itunes'
+import { type SearchOption, searchOptions } from '../lib/searchOptions'
 import { prefetchRegisteredSpotify } from '../lib/spotify'
 import { useDebounced } from '../lib/useDebounced'
 import { actionErrorMessage, withVerification } from '../lib/verify'
 import { Artwork } from './Artwork'
+import { SearchIcon } from './Icons'
 
 // iTunes は 1分あたり約20回まで。打鍵ごとに叩かないよう長めに待つ
 const LOCAL_DEBOUNCE_MS = 200
@@ -17,41 +18,42 @@ const ITUNES_MIN_LENGTH = 2
 // 制限に当たったら、しばらく外部検索を止めて制限が延びるのを防ぐ
 const RATE_LIMIT_COOLDOWN_MS = 60_000
 
-type Option =
-  | { kind: 'song'; id: string; song: SongSummary }
-  | { kind: 'candidate'; id: string; candidate: Candidate; registeredId: number | undefined }
-
 /** 入力補完つきの曲検索。登録済みの曲を先に、iTunes の候補をその下に出す。 */
-export function SongSearch() {
+export function SongSearch({
+  initialValue,
+  onValueChange,
+}: {
+  initialValue: string
+  onValueChange: (value: string) => void
+}) {
   const listId = useId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(initialValue)
   const [cooldownUntil, setCooldownUntil] = useState(0)
-  // 日本語入力の変換中は検索語を確定させない（未確定の文字列で検索しない）
-  const [committed, setCommitted] = useState('')
   const [composing, setComposing] = useState(false)
   // 添字だと非同期で候補が入れ替わったときに別の曲を指すため、候補の id で持つ
   const [activeId, setActiveId] = useState<string | null>(null)
-  const term = committed.trim()
+  // 変換中と入力待ちの間に、直前の検索結果から別の曲を選んでしまわないようにする
+  const term = composing ? '' : value.trim()
   const localTerm = useDebounced(term, LOCAL_DEBOUNCE_MS)
   const itunesTerm = useDebounced(term, ITUNES_DEBOUNCE_MS)
+  const localReady = term.length > 0 && term === localTerm
+  const itunesReady = term.length >= ITUNES_MIN_LENGTH && term === itunesTerm
 
   const local = useQuery({
     queryKey: ['suggest', localTerm],
     queryFn: ({ signal }) => api.suggest(localTerm, signal),
-    enabled: localTerm.length > 0,
-    placeholderData: keepPreviousData,
+    enabled: localReady,
   })
   const itunes = useQuery({
     queryKey: ['itunes', itunesTerm],
     queryFn: ({ signal }) => searchItunes(itunesTerm, signal),
-    enabled: itunesTerm.length >= ITUNES_MIN_LENGTH && cooldownUntil === 0,
+    enabled: itunesReady && cooldownUntil === 0,
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
-    placeholderData: keepPreviousData,
   })
-  const candidates = itunes.data ?? []
+  const candidates = itunesReady ? (itunes.data ?? []) : []
   const rateLimited = itunes.error?.message === 'rate_limited'
   useEffect(() => {
     if (rateLimited) setCooldownUntil(Date.now() + RATE_LIMIT_COOLDOWN_MS)
@@ -61,19 +63,16 @@ export function SongSearch() {
     const t = setTimeout(() => setCooldownUntil(0), Math.max(0, cooldownUntil - Date.now()))
     return () => clearTimeout(t)
   }, [cooldownUntil])
+  const recordings = candidates.map(({ itunesTrackId, title, artist, titleVariants }) => ({
+    itunesTrackId,
+    title,
+    artist,
+    titleVariants,
+  }))
   const resolved = useQuery({
-    queryKey: ['resolve', candidates.map((c) => c.itunesTrackId)],
-    queryFn: () =>
-      api.resolve(
-        candidates.map(({ itunesTrackId, title, artist, titleVariants }) => ({
-          itunesTrackId,
-          title,
-          artist,
-          titleVariants,
-        })),
-      ),
+    queryKey: ['resolve', recordings],
+    queryFn: () => api.resolve(recordings),
     enabled: candidates.length > 0,
-    placeholderData: keepPreviousData,
   })
 
   const register = useMutation({
@@ -100,28 +99,21 @@ export function SongSearch() {
 
   const registerError = register.isError ? registerErrorMessage(register.error) : null
 
-  const showLists = term.length > 0
-  const localSongs = showLists ? (local.data ?? []) : []
-  const localIds = new Set(localSongs.map((s) => s.id))
-  const options: Option[] = [
-    ...localSongs.map((song) => ({ kind: 'song' as const, id: `s${song.id}`, song })),
-    ...(showLists && term.length >= ITUNES_MIN_LENGTH ? candidates : [])
-      .map((candidate) => ({
-        kind: 'candidate' as const,
-        id: `c${candidate.itunesTrackId}`,
-        candidate,
-        registeredId: resolved.data?.[String(candidate.itunesTrackId)],
-      }))
-      // 登録済みの曲として上に出ているものは重ねて出さない
-      .filter((o) => o.registeredId === undefined || !localIds.has(o.registeredId)),
+  const { registered, additions } = searchOptions(
+    localReady ? (local.data ?? []) : [],
+    candidates,
+    resolved.isSuccess && !resolved.isFetching ? resolved.data : undefined,
+  )
+  const groups = [
+    { key: 'songs', heading: '登録済みの曲', items: registered },
+    { key: 'candidates', heading: '新しく追加できる曲', items: additions },
   ]
+  const options = groups.flatMap((group) => group.items)
 
-  const choose = (o: Option) => {
+  const choose = (o: SearchOption) => {
     if (register.isPending) return // 追加中に別の候補を選んでも二重に登録しない
-    if (o.kind === 'song') navigate({ to: '/songs/$songId', params: { songId: String(o.song.id) } })
-    else if (o.registeredId !== undefined)
-      navigate({ to: '/songs/$songId', params: { songId: String(o.registeredId) } })
-    else register.mutate(o.candidate)
+    if (o.songId === null) register.mutate(o.track)
+    else navigate({ to: '/songs/$songId', params: { songId: String(o.songId) } })
   }
 
   const active = options.findIndex((o) => o.id === activeId)
@@ -132,8 +124,15 @@ export function SongSearch() {
     setActiveId(options[next]?.id ?? null)
   }
 
+  const changeValue = (next: string, commit: boolean) => {
+    setValue(next)
+    setActiveId(null)
+    if (register.isError) register.reset()
+    if (commit) onValueChange(next)
+  }
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || composing) return // 日本語入力の変換確定 Enter では選ばない
+    if (e.nativeEvent.isComposing || composing || register.isPending) return // 日本語入力の変換確定 Enter では選ばない
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       moveActive(1)
@@ -145,52 +144,63 @@ export function SongSearch() {
       const o = options[active]
       if (o) choose(o)
     } else if (e.key === 'Escape') {
-      setValue('')
-      setCommitted('')
-      setActiveId(null)
+      changeValue('', true)
     }
   }
 
   const activeOption = options[active]
-  const songOptions = options.filter((o) => o.kind === 'song')
-  const candidateOptions = options.filter((o) => o.kind === 'candidate')
-  const status = statusMessage({
-    term,
-    searching: term.length >= ITUNES_MIN_LENGTH && (itunesTerm !== term || itunes.isFetching),
-    searched: itunes.isSuccess && itunesTerm === term,
-    failed: itunes.isError && !rateLimited && itunesTerm === term,
-    coolingDown: cooldownUntil !== 0,
-    candidateCount: candidates.length,
-    optionCount: options.length,
-  })
+  const searchingLocal = !localReady || local.isPending
+  const searchingCatalog =
+    !itunesReady || itunes.isPending || (candidates.length > 0 && (resolved.isPending || resolved.isFetching))
+  const localFailed = localReady && local.isError
+  const catalogFailed = itunesReady && itunes.isError && !rateLimited
+  const resolveFailed = candidates.length > 0 && resolved.isError
+
+  function statusMessage() {
+    if (!term) return null
+    if (localFailed) return '登録済みの曲を検索できませんでした。'
+    if (catalogFailed || resolveFailed) return '追加できる曲を検索できませんでした。'
+    if (searchingLocal) return '検索中…'
+    if (term.length < ITUNES_MIN_LENGTH) return '「糸 中島みゆき」のように2文字以上入力すると、追加候補も探せます。'
+    if (cooldownUntil || rateLimited) return '検索が混み合っています。約1分後に追加候補の検索を再開します。'
+    if (searchingCatalog) return '追加できる曲を検索中…'
+    if (!options.length) return '曲が見つかりません。曲名の一部やアーティスト名で試してください。'
+    return null
+  }
 
   return (
     <div>
-      <input
-        type="search"
-        role="combobox"
-        aria-expanded={options.length > 0}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={activeOption ? `${listId}-${activeOption.id}` : undefined}
-        aria-label="曲名かアーティスト名"
-        placeholder="例：マリーゴールド、あいみょん"
-        autoComplete="off"
-        enterKeyHint="search"
-        value={value}
-        onChange={(e) => {
-          setValue(e.target.value)
-          if (!composing) setCommitted(e.target.value)
-          setActiveId(null)
-        }}
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={(e) => {
-          setComposing(false)
-          setCommitted(e.currentTarget.value)
-        }}
-        onKeyDown={onKeyDown}
-        className="w-full rounded-[4px] border-2 border-ink bg-transparent px-4 py-3 text-lg placeholder:text-muted/70 focus-visible:border-pick focus-visible:outline-none"
-      />
+      <div className="relative">
+        <span className="pointer-events-none absolute inset-y-0 left-4 flex items-center text-muted">
+          <SearchIcon className="size-5" />
+        </span>
+        <input
+          type="search"
+          role="combobox"
+          aria-expanded={options.length > 0}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeOption ? `${listId}-${activeOption.id}` : undefined}
+          aria-label="曲名かアーティスト名"
+          placeholder="曲名・アーティスト名"
+          autoComplete="off"
+          enterKeyHint="search"
+          maxLength={100}
+          readOnly={register.isPending}
+          value={value}
+          onChange={(e) => changeValue(e.target.value, !composing)}
+          onCompositionStart={() => {
+            setComposing(true)
+            setActiveId(null)
+          }}
+          onCompositionEnd={(e) => {
+            setComposing(false)
+            changeValue(e.currentTarget.value, true)
+          }}
+          onKeyDown={onKeyDown}
+          className="w-full rounded-xl border border-muted/70 bg-surface py-3 pr-4 pl-12 text-base placeholder:text-muted focus:border-focus focus:outline-2 focus:outline-offset-0 focus:outline-focus sm:text-lg"
+        />
+      </div>
 
       {registerError && (
         <p role="alert" className="mt-2 text-sm text-danger">
@@ -198,16 +208,13 @@ export function SongSearch() {
         </p>
       )}
 
-      <div id={listId} role="listbox" aria-label="候補" className="mt-3">
-        {[
-          { key: 'songs', heading: '登録済みの曲', items: songOptions },
-          { key: 'candidates', heading: '新しく追加', items: candidateOptions },
-        ].map(
+      <div id={listId} role="listbox" aria-label="候補" aria-busy={register.isPending} className="mt-5">
+        {groups.map(
           (group) =>
             group.items.length > 0 && (
               // biome-ignore lint/a11y/useSemanticElements: listbox 内の見出し付きグループは ARIA の group が正しい（fieldset はフォーム用）
-              <div key={group.key} role="group" aria-labelledby={`${listId}-${group.key}`} className="mt-4 first:mt-0">
-                <div id={`${listId}-${group.key}`} role="presentation" className="mb-1 text-sm font-bold text-muted">
+              <div key={group.key} role="group" aria-labelledby={`${listId}-${group.key}`} className="mt-7 first:mt-0">
+                <div id={`${listId}-${group.key}`} className="mb-1 text-sm font-bold">
                   {group.heading}
                 </div>
                 {group.items.map((o) => (
@@ -216,7 +223,7 @@ export function SongSearch() {
                     option={o}
                     domId={`${listId}-${o.id}`}
                     active={o.id === activeOption?.id}
-                    busy={register.isPending && o.kind === 'candidate' && register.variables === o.candidate}
+                    pending={register.isPending ? register.variables : undefined}
                     onChoose={choose}
                   />
                 ))}
@@ -226,64 +233,55 @@ export function SongSearch() {
       </div>
       {/* 検索状態と候補件数を読み上げる。live region は常に置いておく */}
       <output aria-live="polite" className="mt-3 block text-sm text-muted">
-        {status}
+        {statusMessage()}
         {term.length > 0 && <span className="sr-only">候補 {options.length} 件</span>}
       </output>
+      {(localFailed || catalogFailed || resolveFailed) && (
+        <button
+          type="button"
+          className="min-h-11 font-bold text-sm underline underline-offset-4"
+          onClick={() => {
+            if (localFailed) local.refetch()
+            if (catalogFailed) itunes.refetch()
+            if (resolveFailed) resolved.refetch()
+          }}
+        >
+          もう一度検索
+        </button>
+      )}
     </div>
   )
-}
-
-function statusMessage(s: {
-  term: string
-  searching: boolean
-  searched: boolean
-  failed: boolean
-  coolingDown: boolean
-  candidateCount: number
-  optionCount: number
-}): string | null {
-  if (s.term.length === 0) return null
-  if (s.term.length < ITUNES_MIN_LENGTH) return 'もう1文字入力すると、新しく追加できる曲も探します。'
-  if (s.coolingDown) return '検索が混み合っています。1分ほどで、新しく追加できる曲の検索を再開します。'
-  if (s.failed) return '曲を検索できませんでした。通信状況を確認してください。'
-  if (s.searching && s.candidateCount === 0) return '検索中…'
-  // 検索が終わって候補が1件もないときだけ「見つからない」と伝える
-  if (s.searched && !s.searching && s.optionCount === 0)
-    return '見つかりませんでした。曲名の表記を変えて試してください。'
-  return null
 }
 
 const SuggestionItem = memo(function SuggestionItem({
   option,
   domId,
   active,
-  busy,
+  pending,
   onChoose,
 }: {
-  option: Option
+  option: SearchOption
   domId: string
   active: boolean
-  busy: boolean
-  onChoose: (o: Option) => void
+  pending: Candidate | undefined
+  onChoose: (o: SearchOption) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   // 矢印キーで選んだ候補を画面内に入れる（スマホでキーボード表示中も見えるように）
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest' })
   }, [active])
-  const isSong = option.kind === 'song'
-  const title = isSong ? option.song.title : option.candidate.title
-  const artist = isSong ? option.song.artist : option.candidate.artist
-  const artwork = isSong ? option.song.artworkUrl : option.candidate.artworkUrl
-  const note = isSong
-    ? option.song.avgLevel === null
-      ? '票なし'
-      : `${levelLabel(option.song.avgLevel)} ${option.song.voteCount}票`
-    : option.registeredId !== undefined
-      ? '登録済み'
-      : busy
-        ? '追加中…'
-        : '追加'
+  const { track } = option
+  const note =
+    'avgLevel' in track
+      ? track.avgLevel === null
+        ? '未評価'
+        : `${levelLabel(track.avgLevel)} ${track.voteCount}票`
+      : option.songId !== null
+        ? '登録済み'
+        : pending === track
+          ? '追加中…'
+          : '追加'
 
   return (
     <>
@@ -294,23 +292,24 @@ const SuggestionItem = memo(function SuggestionItem({
         id={domId}
         role="option"
         aria-selected={active}
+        aria-disabled={!!pending}
         tabIndex={-1}
         onMouseDown={(e) => e.preventDefault()} // 入力欄のフォーカスを保つ
         onClick={() => onChoose(option)}
-        className={`grid cursor-pointer grid-cols-[auto_1fr_auto] items-center gap-3 border-b border-line px-1 py-2.5 ${
-          active ? 'bg-pick/15' : 'hover:bg-line/50'
+        className={`grid cursor-pointer grid-cols-[auto_1fr_auto] items-center gap-3 border-b border-line px-1 py-3 aria-disabled:cursor-wait ${
+          active ? 'bg-tint outline-2 -outline-offset-2 outline-focus' : 'hover:bg-tint'
         }`}
       >
-        <Artwork url={artwork} size={44} />
+        <Artwork url={track.artworkUrl} />
         <span className="min-w-0">
-          <span className="block truncate font-bold">{title}</span>
-          <span className="block truncate text-sm text-muted">{artist}</span>
+          <span className="block font-bold wrap-anywhere">{track.title}</span>
+          <span className="block text-sm text-muted wrap-anywhere">{track.artist}</span>
         </span>
         <span
-          className={`shrink-0 text-sm ${
-            !isSong && option.registeredId === undefined
-              ? 'rounded-full border-2 border-ink px-3 py-0.5 font-bold'
-              : 'text-muted'
+          className={`shrink-0 ${
+            option.songId === null
+              ? 'rounded-full bg-pick px-4 py-1.5 text-sm font-bold text-pick-ink'
+              : 'text-sm text-muted'
           }`}
         >
           {note}
