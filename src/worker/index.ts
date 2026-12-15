@@ -5,7 +5,9 @@ import { createMiddleware } from 'hono/factory'
 import { secureHeaders } from 'hono/secure-headers'
 import { z } from 'zod'
 import { MAX_LEVEL, MIN_LEVEL, SORTS } from '../shared/levels'
+import { safeAppleMusicUrl } from '../shared/links'
 import { isExcludedRecording } from '../shared/normalize'
+import { extractAppleMusicTrackIds } from '../shared/spotify-identity'
 import { createDb, type Db } from './db/client'
 import { processPending } from './musicbrainz'
 import { suggestSongs } from './search'
@@ -41,23 +43,35 @@ const rateLimit = (name: RateLimitName) =>
 // iTunes の値をブラウザ経由で受け取るため、URL は Apple のドメインに限定する
 const appleUrl = (hosts: RegExp) => z.url({ protocol: /^https$/, hostname: hosts }).max(500)
 
-const registerSchema = z.object({
-  itunesTrackId: z.number().int().positive(),
-  title: z.string().trim().min(1).max(200),
-  artist: z.string().trim().min(1).max(200),
-  titleVariants: z
-    .array(z.object({ title: z.string().trim().min(1).max(200), artist: z.string().trim().min(1).max(200) }))
-    .max(10)
-    .optional(),
-  artworkUrl: appleUrl(/^[a-z0-9-]+\.mzstatic\.com$/).optional(),
-  appleMusicUrl: appleUrl(/^(music|itunes)\.apple\.com$/).optional(),
-  durationMs: z
-    .number()
-    .int()
-    .positive()
-    .max(60 * 60 * 1000)
-    .optional(),
-})
+const registerSchema = z
+  .object({
+    itunesTrackId: z.number().int().positive(),
+    title: z.string().trim().min(1).max(200),
+    artist: z.string().trim().min(1).max(200),
+    titleVariants: z
+      .array(z.object({ title: z.string().trim().min(1).max(200), artist: z.string().trim().min(1).max(200) }))
+      .max(10)
+      .optional(),
+    artworkUrl: appleUrl(/^[a-z0-9-]+\.mzstatic\.com$/).optional(),
+    appleMusicUrl: z
+      .string()
+      .max(500)
+      .refine((url) => !!safeAppleMusicUrl(url))
+      .optional(),
+    durationMs: z
+      .number()
+      .int()
+      .positive()
+      .max(60 * 60 * 1000)
+      .optional(),
+  })
+  .refine(
+    (input) => {
+      const ids = extractAppleMusicTrackIds(input.appleMusicUrl)
+      return !ids || ids.trackId === String(input.itunesTrackId)
+    },
+    { path: ['appleMusicUrl'] },
+  )
 
 const resolveSchema = z.object({
   items: z

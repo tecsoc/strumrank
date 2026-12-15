@@ -3,10 +3,11 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import type { SongDetail, SongResponse } from '../../shared/api'
 import { LEVELS, levelLabel, MAX_LEVEL } from '../../shared/levels'
-import { googleScoreSearchUrl, spotifySearchUrl, ufretSearchUrl } from '../../shared/links'
+import { googleScoreSearchUrl, ufretSearchUrl } from '../../shared/links'
 import { Artwork } from '../components/Artwork'
 import { Fingerboard, FretMeter, LevelLabels } from '../components/FretMeter'
 import { PickIcon } from '../components/PickIcon'
+import { SpotifyLink } from '../components/SpotifyLink'
 import { ApiError, api } from '../lib/api'
 import { actionErrorMessage, withVerification } from '../lib/verify'
 
@@ -99,20 +100,7 @@ function SongView({ song }: { song: SongDetail }) {
                 />
               </a>
             )}
-            {/* Spotify Design Guidelines: 公式アイコンを改変せず 21px 以上、周囲にアイコン高さの半分の余白。
-                緑は白黒背景のみ可なので、この背景色では単色（ライトは黒・ダークは白）を使う */}
-            <a
-              href={song.spotifyUrl ?? spotifySearchUrl(song.title, song.artist)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-10 items-center gap-3 rounded-[8px] border-2 border-ink px-3 font-bold hover:bg-line/50"
-            >
-              <picture>
-                <source srcSet="/badges/spotify-icon-white.svg" media="(prefers-color-scheme: dark)" />
-                <img src="/badges/spotify-icon-black.svg" alt="" width={24} height={24} className="size-6" />
-              </picture>
-              {song.spotifyUrl ? 'Spotify で聴く' : 'Spotify で探す'}
-            </a>
+            <SpotifyLink key={song.id} song={song} />
           </div>
 
           <h2 className="mt-8 font-bold">コード譜・楽譜を探す</h2>

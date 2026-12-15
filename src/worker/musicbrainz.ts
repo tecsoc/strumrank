@@ -1,4 +1,10 @@
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
+import { safeSpotifyTrackUrl } from '../shared/links'
+import {
+  extractAppleMusicTrackIds,
+  hasAppleMusicTrackId,
+  resolveSpotifyForRegistration,
+} from '../shared/spotify-resolver'
 import type { Db } from './db/client'
 import { likes, songSources, songs, votes } from './db/schema'
 import { recomputeAggregates, recomputeLikes, resolveId } from './songs'
@@ -21,14 +27,11 @@ const defaultDeps: Deps = {
 type SearchResponse = { recordings?: { id: string; score?: number }[] }
 type RecordingResponse = { relations?: { work?: { id: string }; url?: { resource?: string } }[] }
 
-const SPOTIFY_TRACK =
-  /^https?:\/\/open\.spotify\.com\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?track\/([A-Za-z0-9]{22})(?:[/?#].*)?$/
-
 /** url-rels から Spotify の曲ページ URL を取り出す。クエリ等は除き、ID の形式が正しいものだけ採用する */
 export function spotifyTrackUrl(relations: RecordingResponse['relations']): string | null {
   for (const r of relations ?? []) {
-    const m = r.url?.resource ? SPOTIFY_TRACK.exec(r.url.resource) : null
-    if (m) return `https://open.spotify.com/track/${m[1]}`
+    const url = safeSpotifyTrackUrl(r.url?.resource?.replace(/^http:\/\//, 'https://'))
+    if (url) return url
   }
   return null
 }
@@ -87,8 +90,18 @@ export async function findWorkId(title: string, artist: string, deps: Deps = def
 export async function mergeSong(db: Db, srcId: number, targetId: number): Promise<void> {
   const target = await resolveId(db, targetId)
   if (target === null || target === srcId) return
-  const src = await db.select({ mergedInto: songs.mergedInto }).from(songs).where(eq(songs.id, srcId)).get()
-  if (!src || src.mergedInto !== null) return
+  const rows = await db
+    .select({ id: songs.id, mergedInto: songs.mergedInto, apple: songs.appleMusicUrl, spotify: songs.spotifyUrl })
+    .from(songs)
+    .where(inArray(songs.id, [srcId, target]))
+  const src = rows.find((row) => row.id === srcId)
+  const dest = rows.find((row) => row.id === target)
+  if (!src || src.mergedInto !== null || !dest || dest.mergedInto !== null) return
+  // 同じ作品でも別録音の場合がある。両方とも Apple の手がかりがない従来の曲は従来どおり引き継ぐ。
+  const srcTrack = extractAppleMusicTrackIds(src.apple)?.trackId
+  const destTrack = extractAppleMusicTrackIds(dest.apple)?.trackId
+  const sameRecording = (!src.apple && !dest.apple) || (srcTrack && srcTrack === destTrack)
+  const inherited = sameRecording ? safeSpotifyTrackUrl(src.spotify) : null
 
   await db.batch([
     db.update(songSources).set({ songId: target }).where(eq(songSources.songId, srcId)),
@@ -124,11 +137,10 @@ export async function mergeSong(db: Db, srcId: number, targetId: number): Promis
       .update(songs)
       .set({ mergedInto: target, voteCount: 0, avgLevel: null, likeCount: 0 })
       .where(and(eq(songs.id, srcId), isNull(songs.mergedInto))),
-    // 統合先に Spotify の曲ページが無ければ統合元のものを引き継ぐ
     db
       .update(songs)
-      .set({ spotifyUrl: sql`(SELECT ${songs.spotifyUrl} FROM ${songs} WHERE ${songs.id} = ${srcId})` })
-      .where(and(eq(songs.id, target), isNull(songs.spotifyUrl))),
+      .set({ spotifyUrl: inherited })
+      .where(and(eq(songs.id, target), isNull(songs.spotifyUrl), sql`${inherited} IS NOT NULL`)),
     recomputeAggregates(db, target),
     recomputeLikes(db, target),
   ])
@@ -161,20 +173,25 @@ export async function enrichSong(db: Db, songId: number, deps: Deps = defaultDep
     await scheduleRetry(db, songId, song.mbAttempts, deps)
     return
   }
-  const spotifyUrl = song.spotifyUrl ?? match.spotifyUrl
+  // 匿名の登録リクエストから Spotify URL は受け取らない。公開用は既存の名寄せで一度だけ照合する。
+  // 外部サービスの制限や障害は名寄せの成否・再試行に影響させない。
+  let candidate = match.spotifyUrl
+  if (!song.spotifyUrl && !candidate && !song.mbWorkId && hasAppleMusicTrackId(song.appleMusicUrl)) {
+    candidate = await resolveSpotifyForRegistration(song, undefined, deps.fetch).catch(() => null)
+  }
+  // 外部照会の待ち時間に他で保存されたリンクも保護する。
+  const spotifyUrl = candidate ? sql`coalesce(${songs.spotifyUrl}, ${candidate})` : undefined
+  const activeSong = and(eq(songs.id, songId), isNull(songs.mergedInto))
   const workId = match.workId
   if (!workId) {
-    await db.update(songs).set({ mbStatus: 'not_found', spotifyUrl }).where(eq(songs.id, songId))
+    await db.update(songs).set({ mbStatus: 'not_found', spotifyUrl }).where(activeSong)
     return
   }
 
   // 統合まで終えて初めて done にする。途中で失敗したら error に戻して再試行させる
   // （done のまま残ると Cron の対象外になり、重複が恒久化する）
   try {
-    await db
-      .update(songs)
-      .set({ mbWorkId: workId, mbStatus: 'done', mbNextTryAt: null, spotifyUrl })
-      .where(eq(songs.id, songId))
+    await db.update(songs).set({ mbWorkId: workId, mbStatus: 'done', mbNextTryAt: null, spotifyUrl }).where(activeSong)
     const other = await db
       .select({ id: songs.id })
       .from(songs)
@@ -197,7 +214,7 @@ export async function enrichSong(db: Db, songId: number, deps: Deps = defaultDep
 
 /**
  * Cron から1分に1回呼ぶ。未処理・再試行待ちの曲を古い順に1件だけ処理する。
- * 1回の実行で問い合わせは最大3回（約1.1秒間隔）なので、MusicBrainz の 1req/s を守れる。
+ * 1回の実行で MusicBrainz への問い合わせは最大3回（約1.1秒間隔）。Spotify 補完だけのジョブは作らない。
  */
 export async function processPending(db: Db, deps: Deps = defaultDeps): Promise<number | null> {
   const now = (deps.now ?? (() => new Date()))()

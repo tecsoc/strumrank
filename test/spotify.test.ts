@@ -51,6 +51,42 @@ describe('spotifyTrackUrl: url-rels から Spotify の曲ページを取り出�
 })
 
 describe('名寄せのついでに Spotify の曲ページを保存する', () => {
+  it('保存済みの直リンクがあれば上書きせず、外部照合も追加しない', async () => {
+    const id = await register('すでにある曲', uniqueArtist())
+    const own = 'https://open.spotify.com/track/AAAAAAAAAAAAAAAAAAAAAA'
+    await db
+      .update(songs)
+      .set({ spotifyUrl: own, appleMusicUrl: 'https://music.apple.com/jp/song/test/123' })
+      .where(eq(songs.id, id))
+    const lookups: string[] = []
+    await enrichSong(db, id, mb({ a: [] }, lookups))
+    expect(lookups).toHaveLength(1)
+    expect((await getRow(id))?.spotifyUrl).toBe(own)
+  })
+
+  it('補完の制限エラーで名寄せの再試行や追加の照会が起きない', async () => {
+    const id = await register('照合の制限', uniqueArtist())
+    await db
+      .update(songs)
+      .set({ appleMusicUrl: 'https://music.apple.com/jp/album/test/900?i=123' })
+      .where(eq(songs.id, id))
+    const deps = mb({ rec: [{ work: { id: 'work-429' } }] })
+    const calls: string[] = []
+    const lookup: Deps = {
+      ...deps,
+      fetch: async (request, init) => {
+        const url = new URL(String(request))
+        if (url.hostname === 'musicbrainz.org') return deps.fetch(request, init)
+        calls.push(url.hostname)
+        return new Response(null, { status: 429 })
+      },
+    }
+    await enrichSong(db, id, lookup)
+    await enrichSong(db, id, lookup)
+    expect(calls).toEqual(['itunes.apple.com'])
+    expect(await getRow(id)).toMatchObject({ mbStatus: 'done', mbWorkId: 'work-429', mbAttempts: 0, spotifyUrl: null })
+  })
+
   it('work と同じ recording に付いていれば保存し、lookup に url-rels を含める', async () => {
     const id = await register('夜に駆ける', uniqueArtist())
     const lookups: string[] = []
@@ -91,6 +127,23 @@ describe('名寄せのついでに Spotify の曲ページを保存する', () =
 })
 
 describe('統合で Spotify の曲ページを引き継ぐ', () => {
+  it('同一作品でも録音 ID が異なる曲のリンクは移さない', async () => {
+    const artist = uniqueArtist()
+    const older = await register('蕾', artist)
+    const newer = await register('蕾(つぼみ)', artist)
+    await db.update(songs).set({ appleMusicUrl: 'https://music.apple.com/jp/song/test/123' }).where(eq(songs.id, older))
+    await db
+      .update(songs)
+      .set({
+        appleMusicUrl: 'https://music.apple.com/jp/song/test/124',
+        spotifyUrl: `https://open.spotify.com/track/${TRACK}`,
+      })
+      .where(eq(songs.id, newer))
+    await mergeSong(db, newer, older)
+    expect((await getRow(older))?.spotifyUrl).toBeNull()
+    expect((await getRow(newer))?.mergedInto).toBe(older)
+  })
+
   it('統合先に無ければ統合元のものを引き継ぐ', async () => {
     const artist = uniqueArtist()
     const older = await register('蕾', artist)

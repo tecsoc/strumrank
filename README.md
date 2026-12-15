@@ -14,6 +14,13 @@ https://strumrank.tecsoc.workers.dev
 
 すべて Cloudflare の無料プランの範囲で動きます。
 
+### Spotify の曲リンク
+
+- 保存済みの曲リンクがあれば直接開きます。曲の詳細を表示しただけでは照会しません。
+- 新規登録後はブラウザで [iTunes Search API](https://performance-partners.apple.com/search-api) と [ReccoBeats](https://reccobeats.com/docs/documentation/terms-of-service) を使います。Spotify の開発者登録や有料 API は不要です。Apple には曲・アルバムの ID または商品コード、ReccoBeats には Apple で確認した曲名・歌手名・アルバム名または候補 ID を送ります。
+- ブラウザでの照合結果はその画面ですぐ利用できます。全員に公開する URL は既存の名寄せ処理で確認します。MusicBrainz に直リンクがない場合だけ同じ照合を行い、確認できた曲リンクのみ保存します。Spotify 専用の定期処理やリトライはありません。
+- 曲名、歌手、長さ、日本での配信情報と収録アルバムを確認します。登録時には商品コード（UPC）による逆引きも使います。未確定の既存曲は「Spotify で探す」を押したときに最大3秒照合し、候補が曖昧な場合や外部 API の制限時には曲名と歌手名で検索します。
+
 ## 開発
 
 Node.js と pnpm は `package.json` の `engines` に合うバージョンを使います。標準バージョンは `volta.node` と `packageManager` に指定しています。Node.js は開発・テスト・ビルド・デプロイに使い、本番の API は Cloudflare Workers で動きます。

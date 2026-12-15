@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { spotifySearchUrl } from '../src/shared/links'
+import { safeSpotifyTrackUrl, spotifySearchUrl } from '../src/shared/links'
+
+describe('Spotify の曲URL', () => {
+  const track = '6MCjmGYlw6mQVWRFVgBRvB'
+  it('共有リンクの地域指定と追跡パラメータを除く', () => {
+    expect(safeSpotifyTrackUrl(`https://open.spotify.com/intl-ja/track/${track}?si=abc#extra`)).toBe(
+      `https://open.spotify.com/track/${track}`,
+    )
+  })
+  it.each([
+    `https://open.spotify.com.evil.example/track/${track}`,
+    `https://me@open.spotify.com/track/${track}`,
+    `https://open.spotify.com:444/track/${track}`,
+    `https://open.spotify.com/album/${track}`,
+    `https://open.spotify.com/track/${track}/anything`,
+    'javascript:alert(1)',
+  ])('外部データの不正なURLを開かない %s', (url) => expect(safeSpotifyTrackUrl(url)).toBeNull())
+})
 
 describe('spotifySearchUrl', () => {
   const query = encodeURIComponent('夜に駆ける YOASOBI')

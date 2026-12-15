@@ -17,7 +17,7 @@ export type RankingResponse = {
 
 export type SongDetail = SongSummary & {
   appleMusicUrl: string | null
-  /** Spotify の曲ページ。無ければ画面は検索ページへリンクする */
+  /** 確認済みの Spotify 曲ページ。未確定ならクリック時に照合し、候補がなければ検索する */
   spotifyUrl: string | null
   /** distribution[i] は難易度 i+1 の票数 */
   distribution: number[]

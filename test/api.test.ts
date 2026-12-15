@@ -80,6 +80,38 @@ describe('曲の登録と名寄せ', () => {
     expect(res.status).toBe(400)
   })
 
+  it('Apple Music の曲 ID と登録 ID が違う場合は公開リンクの根拠にしない', async () => {
+    const res = await call('/api/songs', {
+      method: 'POST',
+      cookie: registrarCookie(),
+      body: JSON.stringify({
+        itunesTrackId: 81201,
+        title: 'テスト',
+        artist: uniqueArtist(),
+        appleMusicUrl: 'https://music.apple.com/jp/album/test/81100?i=81202',
+      }),
+    })
+    expect(res.status).toBe(400)
+  })
+
+  it('ブラウザが曲の登録時に指定した Spotify URL は公開されない', async () => {
+    const res = await call('/api/songs', {
+      method: 'POST',
+      cookie: registrarCookie(),
+      body: JSON.stringify({
+        itunesTrackId: 81203,
+        title: 'テスト',
+        artist: uniqueArtist(),
+        appleMusicUrl: 'https://music.apple.com/jp/album/test/81100?i=81203',
+        spotifyUrl: 'https://open.spotify.com/track/AAAAAAAAAAAAAAAAAAAAAA',
+      }),
+    })
+    expect(res.status).toBe(201)
+    const { id } = await res.json<{ id: number }>()
+    const detail = await call(`/api/songs/${id}`)
+    expect(await detail.json()).toMatchObject({ song: { spotifyUrl: null } })
+  })
+
   it('検索結果の別録音も登録済みの曲に対応づく', async () => {
     const artist = uniqueArtist()
     const { body } = await register('水平線', artist, 111)

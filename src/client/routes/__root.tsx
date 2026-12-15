@@ -32,6 +32,9 @@ function RootLayout() {
       <footer className="mt-20 border-t border-line pt-6 text-xs leading-relaxed text-muted">
         <p>strumrank は個人が運営する非公式サイトです。各音楽サービスとは提携していません。</p>
         <p className="mt-1">
+          曲の追加時と「Spotify で探す」を押したときに、Apple と ReccoBeats に曲情報を照会することがあります。
+        </p>
+        <p className="mt-1">
           Apple Music は Apple Inc.、Spotify は Spotify AB の商標です。曲の作品情報の一部に{' '}
           <a href="https://musicbrainz.org/" target="_blank" rel="noopener noreferrer" className="underline">
             MusicBrainz

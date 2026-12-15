@@ -5,6 +5,7 @@ import type { SongSummary } from '../../shared/api'
 import { levelLabel } from '../../shared/levels'
 import { ApiError, api } from '../lib/api'
 import { type Candidate, searchItunes } from '../lib/itunes'
+import { prefetchRegisteredSpotify } from '../lib/spotify'
 import { useDebounced } from '../lib/useDebounced'
 import { actionErrorMessage, withVerification } from '../lib/verify'
 import { Artwork } from './Artwork'
@@ -89,7 +90,8 @@ export function SongSearch() {
           durationMs: c.durationMs,
         }),
       ),
-    onSuccess: ({ id }) => {
+    onSuccess: ({ id, created }, candidate) => {
+      if (created) prefetchRegisteredSpotify(queryClient, id, candidate)
       // 追加した曲がランキングの新着や検索候補にすぐ出るようにする
       for (const key of ['ranking', 'suggest', 'resolve']) queryClient.invalidateQueries({ queryKey: [key] })
       navigate({ to: '/songs/$songId', params: { songId: String(id) } })
