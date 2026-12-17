@@ -2,6 +2,7 @@ import { safeSpotifyTrackUrl } from './links'
 import { alignedAlbum, alignedPlan, alignedRoster, alignedUpcConsistent } from './spotify-aligned-album'
 import {
   type AppleTrack,
+  barcode,
   type Candidate,
   DURATION_TOLERANCE_MS,
   day,
@@ -30,6 +31,8 @@ import { duetCandidate, duetCredits, matchesDuetRoster } from './spotify-duet'
 import { verifyLocalizedRoster } from './spotify-localized-release'
 import { type RegionalEvidence, sameRegionalArtist } from './spotify-regional-recording'
 import { type Variant, variantAlbumMatches, variantRoster } from './spotify-release-variant'
+import { confirmTrackAlbum } from './spotify-track-album'
+import { findVersionPair } from './spotify-version-pair'
 
 type Album = NonNullable<ReturnType<typeof matchAlbum>>
 type Release = {
@@ -38,16 +41,16 @@ type Release = {
   candidate?: Candidate
   artistEdition?: boolean
 }
-// 盤の識別に使える GTIN だけを照会する。UPC と EAN の両方があれば先頭のゼロを除いて同一であること。
-function barcode(album: Row) {
-  const value = album.upc ?? album.ean
-  if (!text(value) || !/^(?=.*[1-9])(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(value)) return null
-  if (album.ean != null && (!text(album.ean) || album.ean.padStart(14, '0') !== value.padStart(14, '0'))) return null
-  const sum = [...value].reverse().reduce((n, digit, i) => n + Number(digit) * (i % 2 ? 3 : 1), 0)
-  return sum % 10 === 0 ? value : null
-}
 function singlePage(value: unknown) {
-  if (!isRow(value) || value.totalPages !== 1 || !Array.isArray(value.content) || !value.content.every(isRow)) return []
+  if (
+    !isRow(value) ||
+    value.totalPages !== 1 ||
+    !Array.isArray(value.content) ||
+    !value.content.every(isRow) ||
+    (value.page !== undefined && value.page !== 0) ||
+    (value.number !== undefined && value.number !== 0)
+  )
+    return []
   return value.content
 }
 async function searchAlbums(recording: Recording, request: RequestJson, searchTerm?: string) {
@@ -56,6 +59,13 @@ async function searchAlbums(recording: Recording, request: RequestJson, searchTe
   const url = new URL('https://api.reccobeats.com/v1/album/search')
   url.search = new URLSearchParams({ searchText: term, size: '25' }).toString()
   return singlePage(await request(url))
+}
+async function requestAlbums(recording: Recording, request: RequestJson, searchTerm?: string) {
+  const term = searchTerm ?? [...recording.albums].find((name) => [...name].length >= 3)
+  if (!term) return null
+  const url = new URL('https://api.reccobeats.com/v1/album/search')
+  url.search = new URLSearchParams({ searchText: term, size: '25' }).toString()
+  return await request(url)
 }
 function sameSong(a: AppleTrack, b: AppleTrack) {
   return (
@@ -67,6 +77,11 @@ function sameSong(a: AppleTrack, b: AppleTrack) {
     a.discNumber === b.discNumber &&
     a.trackNumber === b.trackNumber
   )
+}
+function suppliedAppleBarcodeMatches(row: Row, expected: string) {
+  if (row.upc == null && row.ean == null) return true
+  const actual = barcode(row)
+  return !!actual && actual.padStart(14, '0') === expected.padStart(14, '0')
 }
 // 商品コードを Apple で引き直す。曲名だけでは同じシングルの別版を識別できない。
 function matchesAppleRelease(rows: Row[], recording: Recording, upc: string) {
@@ -80,7 +95,8 @@ function matchesAppleRelease(rows: Row[], recording: Recording, upc: string) {
     !text(album.collectionName) ||
     !text(collection.collectionName) ||
     strict(album.collectionName) !== strict(collection.collectionName) ||
-    (album.upc != null && album.upc !== upc) ||
+    !suppliedAppleBarcodeMatches(collection, upc) ||
+    !suppliedAppleBarcodeMatches(album, upc) ||
     album.collectionId !== jp.collectionId ||
     album.artistId !== collection.artistId ||
     album.trackCount !== collection.trackCount ||
@@ -118,6 +134,118 @@ function matchesAppleRelease(rows: Row[], recording: Recording, upc: string) {
     )
   )
 }
+function appleSingleRows(rows: Row[], recording: Recording, upc: string) {
+  if (
+    !recording.canVerifyEdition ||
+    !recording.canCheckUpc ||
+    recording.compilation ||
+    recording.videos.length ||
+    recording.trackCount !== 1 ||
+    rows.length >= 200 ||
+    !isAppleTrack(recording.jp)
+  )
+    return null
+  const collections = rows.filter((row) => row.wrapperType === 'collection')
+  if (
+    collections.length !== 2 ||
+    new Set(collections.map((row) => row.collectionId)).size !== 2 ||
+    rows.some((row) => row.wrapperType !== 'collection' && row.wrapperType !== 'track')
+  )
+    return null
+  const target = collections.find((row) => row.collectionId === recording.jp.collectionId)
+  const other = collections.find((row) => row !== target)
+  const otherDay = day(other?.releaseDate)
+  if (
+    !target ||
+    !other ||
+    !positive(target.collectionId) ||
+    !positive(other.collectionId) ||
+    target.collectionId === other.collectionId ||
+    !positive(target.artistId) ||
+    target.artistId !== recording.jp.artistId ||
+    !positive(target.trackCount) ||
+    target.trackCount !== 1 ||
+    !text(target.collectionName) ||
+    !text(recording.collection.collectionName) ||
+    strict(target.collectionName) !== strict(recording.collection.collectionName) ||
+    !text(target.artistName) ||
+    strict(target.artistName) !== strict(recording.jp.artistName) ||
+    !suppliedAppleBarcodeMatches(target, upc) ||
+    !suppliedAppleBarcodeMatches(recording.collection, upc) ||
+    day(target.releaseDate) !== recording.released ||
+    !positive(other.artistId) ||
+    other.artistId !== target.artistId ||
+    !positive(other.trackCount) ||
+    other.trackCount <= 1 ||
+    !text(other.collectionName) ||
+    !text(other.artistName) ||
+    strict(other.artistName) !== strict(recording.jp.artistName) ||
+    otherDay === null ||
+    otherDay <= recording.released ||
+    !suppliedAppleBarcodeMatches(other, upc)
+  )
+    return null
+  const targetTracks = rows.filter((row) => row.wrapperType === 'track' && row.collectionId === target.collectionId)
+  const otherTracks = rows.filter((row) => row.wrapperType === 'track' && row.collectionId === other.collectionId)
+  if (
+    targetTracks.length !== 1 ||
+    otherTracks.length !== other.trackCount ||
+    rows.some(
+      (row) =>
+        row.wrapperType === 'track' &&
+        row.collectionId !== target.collectionId &&
+        row.collectionId !== other.collectionId,
+    )
+  )
+    return null
+  const track = targetTracks[0]
+  if (!track) return null
+  const positions = new Map<number, number[]>()
+  for (const row of otherTracks) {
+    if (!positive(row.discNumber) || !positive(row.trackNumber)) return null
+    positions.set(row.discNumber, [...(positions.get(row.discNumber) ?? []), row.trackNumber])
+  }
+  const discs = [...positions.keys()].sort((a, b) => a - b)
+  if (
+    !discs.length ||
+    discs.some((disc, index) => disc !== index + 1) ||
+    [...positions.values()].some((numbers) =>
+      numbers.sort((a, b) => a - b).some((number, index) => number !== index + 1),
+    )
+  )
+    return null
+  if (
+    !isAppleTrack(track) ||
+    track.kind === 'music-video' ||
+    track.trackId !== recording.jp.trackId ||
+    track.artistId !== recording.jp.artistId ||
+    track.discNumber !== 1 ||
+    track.trackNumber !== 1 ||
+    track.trackTimeMillis !== recording.jp.trackTimeMillis ||
+    strict(track.trackName) !== strict(recording.jp.trackName) ||
+    strict(track.artistName) !== strict(recording.jp.artistName) ||
+    day(track.releaseDate) !== recording.released ||
+    track.collectionName !== target.collectionName ||
+    !otherTracks.every(
+      (row) =>
+        isAppleTrack(row) &&
+        row.kind !== 'music-video' &&
+        row.artistId === target.artistId &&
+        row.collectionName === other.collectionName &&
+        row.trackCount === other.trackCount &&
+        day(row.releaseDate) !== null &&
+        positive(row.discNumber) &&
+        positive(row.trackNumber),
+    ) ||
+    new Set(otherTracks.map((row) => `${row.discNumber}:${row.trackNumber}`)).size !== otherTracks.length ||
+    new Set(rows.filter((row) => row.wrapperType === 'track').map((row) => row.trackId)).size !==
+      targetTracks.length + otherTracks.length
+  )
+    return null
+  const isolated = [target, track]
+  return matchesAppleRelease(isolated, recording, upc) ? isolated : null
+}
+
 // 対象曲以外の「- Instrumental」と「(Instrumental)」は表記のみを揃え、版名は残す。
 const sideTitle = (name: string) =>
   strict(name).replace(/\s*(?:-\s*instrumental|\(instrumental\))$/u, ' (instrumental)')
@@ -606,7 +734,72 @@ export async function findDuet(recording: Recording, request: RequestJson) {
 }
 
 // 同名の日本配信候補が複数ある場合、同日盤の UPC と収録曲を照合する。
-export async function findExactTimedSingle(recording: Recording, rows: Row[], request: RequestJson) {
+async function proveNearbySingleCandidates(
+  recording: Recording,
+  rows: Row[],
+  candidates: Candidate[],
+  request: RequestJson,
+  completeTrackSearch: boolean,
+): Promise<string | null> {
+  if (
+    request.backgroundProof !== true ||
+    !completeTrackSearch ||
+    candidates.length < 2 ||
+    candidates.length > 25 ||
+    (request.remaining?.() ?? 0) < 4
+  )
+    return null
+  const { jp } = recording
+  const first = candidates[0]
+  if (
+    !first ||
+    !/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(first.isrc) ||
+    !candidates.every(
+      (item) =>
+        item.isrc === first.isrc &&
+        sameRegionalArtist(item.artist, first.artist) &&
+        strict(item.title) === strict(first.title) &&
+        strict(item.title) === strict(jp.trackName) &&
+        Math.abs(item.duration - jp.trackTimeMillis) <= 1000,
+    ) ||
+    new Set(candidates.map((item) => item.id.toLowerCase())).size !== candidates.length ||
+    new Set(candidates.map((item) => item.url)).size !== candidates.length ||
+    candidates.filter((item) => Math.abs(item.duration - jp.trackTimeMillis) <= 1).length < 1
+  )
+    return null
+  const identities = candidates.map((candidate) =>
+    rows.filter((row) => {
+      const idMatches = text(row.id) && row.id.toLowerCase() === candidate.id.toLowerCase()
+      return idMatches || safeSpotifyTrackUrl(row.href) === candidate.url
+    }),
+  )
+  if (identities.some((matches) => matches.length !== 1)) return null
+  const conflictingSameArtist = rows.some((row) => {
+    if (!text(row.trackTitle) || strict(row.trackTitle) !== strict(jp.trackName)) return false
+    const credits = row.artists
+    if (!Array.isArray(credits) || credits.length !== 1 || !isRow(credits[0])) return true
+    const credit = credits[0]
+    if (
+      strict(String(credit.name ?? '')) !== strict(first.artist.name) &&
+      credit.id !== first.artist.id &&
+      !recording.artists.has(strict(String(credit.name ?? '')))
+    )
+      return false
+    const match = matchTrackForTiming(row, recording)
+    return !match || !jpAvailable(row.availableCountries) || !candidates.some((item) => sameCandidate(item, match))
+  })
+  if (conflictingSameArtist) return null
+  request.onBackgroundProof?.()
+  const data = await requestAlbums(recording, request, jp.trackName)
+  return isRow(data) ? findPagedSingle(recording, data, request, candidates) : null
+}
+export async function findExactTimedSingle(
+  recording: Recording,
+  rows: Row[],
+  request: RequestJson,
+  completeTrackSearch = false,
+  allowVerifiedAliasBackground = false,
+) {
   const { jp } = recording
   if (
     !recording.canCheckUpc ||
@@ -633,9 +826,38 @@ export async function findExactTimedSingle(recording: Recording, rows: Row[], re
     if (!candidate || !jpAvailable(row.availableCountries)) return null
     candidates.push(candidate)
   }
-  if (candidates.length < 2) return undefined
+  if (candidates.length < 2) {
+    if (
+      candidates.length === 0 &&
+      allowVerifiedAliasBackground &&
+      request.backgroundProof === true &&
+      recording.aliasArtist &&
+      recording.aliasTitle &&
+      strict(recording.aliasTitle) === strict(jp.trackName)
+    ) {
+      const aliasCandidates: Candidate[] = []
+      for (const row of rows) {
+        if (
+          !text(row.trackTitle) ||
+          strict(row.trackTitle) !== strict(jp.trackName) ||
+          !Array.isArray(row.artists) ||
+          row.artists.length !== 1 ||
+          !isRow(row.artists[0]) ||
+          !text(row.artists[0].name) ||
+          strict(row.artists[0].name) !== strict(recording.aliasArtist)
+        )
+          continue
+        const match = matchTrackForTiming(row, recording)
+        if (!match || !jpAvailable(row.availableCountries)) return null
+        aliasCandidates.push(match)
+      }
+      if (aliasCandidates.length >= 2)
+        return proveNearbySingleCandidates(recording, rows, aliasCandidates, request, completeTrackSearch)
+    }
+    return undefined
+  }
   const candidate = exactTiming(candidates, jp.trackTimeMillis)
-  if (!candidate) return null
+  if (!candidate) return proveNearbySingleCandidates(recording, rows, candidates, request, completeTrackSearch)
   const albums = (await trackAlbums(candidate, request))
     .map((row) => regionalAlbum(row, candidate))
     .filter(
@@ -730,6 +952,33 @@ export async function findTimedSingle(recording: Recording, rows: Row[], request
     ? candidate.url
     : null
 }
+export async function findRepeatedSingle(recording: Recording, candidates: Candidate[], request: RequestJson) {
+  if (request.backgroundProof === false) return null
+  const title = recording.jp.trackName
+  if (
+    !recording.canVerifyEdition ||
+    !recording.canCheckUpc ||
+    recording.compilation ||
+    recording.videos.length ||
+    recording.trackCount !== 1 ||
+    [...title].length < 3 ||
+    !sameCandidateSet(candidates, recording) ||
+    candidates.length < 3 ||
+    candidates.length > 25 ||
+    new Set(candidates.map((candidate) => candidate.id.toLowerCase())).size !== candidates.length ||
+    new Set(candidates.map((candidate) => candidate.url)).size !== candidates.length ||
+    !candidates.every(
+      (candidate) =>
+        strict(candidate.title) === strict(title) && Math.abs(candidate.duration - recording.jp.trackTimeMillis) <= 1,
+    )
+  )
+    return null
+  if ((request.remaining?.() ?? 0) < 4) return null
+  request.onBackgroundProof?.()
+  const data = await requestAlbums(recording, request, title)
+  return isRow(data) ? findPagedSingle(recording, data, request, candidates) : null
+}
+
 export async function findOriginalRelease(recording: Recording, candidates: Candidate[], request: RequestJson) {
   if (
     !recording.canCheckUpc ||
@@ -1126,14 +1375,34 @@ async function verifyRelease(recording: Recording, release: Release, request: Re
   const { album, upc, candidate, artistEdition = false } = release
   const recordingForMatch =
     artistEdition && candidate ? { ...recording, artists: new Set([candidate.artist.name]) } : recording
-  const accepts = (rows: Row[]) =>
-    matchesAppleRelease(rows, recording, upc) ||
-    (!artistEdition &&
-      !!candidate &&
-      !rows.length &&
-      recording.videos.length > 0 &&
-      recording.trackCount >= 3 &&
-      album.released === recording.released)
+  const allowSinglePair =
+    !artistEdition &&
+    !!candidate &&
+    recording.trackCount === 1 &&
+    album.released === recording.released &&
+    Math.abs(candidate.duration - recording.jp.trackTimeMillis) <= 1
+  let barcodeMatched = false
+  const accepts = (rows: Row[]) => {
+    barcodeMatched = matchesAppleRelease(rows, recording, upc)
+    if (
+      !barcodeMatched &&
+      request.backgroundProof !== false &&
+      allowSinglePair &&
+      appleSingleRows(rows, recording, upc)
+    ) {
+      barcodeMatched = true
+      request.onBackgroundProof?.()
+    }
+    return (
+      barcodeMatched ||
+      (!artistEdition &&
+        !!candidate &&
+        !rows.length &&
+        recording.videos.length > 0 &&
+        recording.trackCount >= 3 &&
+        album.released === recording.released)
+    )
+  }
   const evidence = await releaseEvidence(
     album.id,
     upc,
@@ -1142,48 +1411,80 @@ async function verifyRelease(recording: Recording, release: Release, request: Re
     !!candidate && !artistEdition && !recording.requiresEdition,
   )
   if (!evidence) return null
-  const { rows, items } = evidence
-  const barcodeMatched = matchesAppleRelease(rows, recording, upc)
-  if (items.length !== recording.trackCount || new Set(items.map((t) => t.id)).size !== items.length) return null
-  if (
-    candidate &&
-    (new Set(items.map((t) => t.isrc)).size !== items.length || new Set(items.map((t) => t.href)).size !== items.length)
-  )
-    return null
-  // まず広い許容差で重複を排除し、検索で絞れなかった盤は全曲で誤差 1ms 以内を要求する。
-  const used = new Set<number>()
-  let target: Candidate | null = null
-  for (const item of items) {
-    const duration = item.durationMs
-    if (
-      !positive(duration) ||
-      !text(item.id) ||
-      !UUID.test(item.id) ||
-      !text(item.trackTitle) ||
-      (item.reccoAlbumId !== undefined && item.reccoAlbumId !== album.id)
-    )
-      return null
-    const near = recording.audio.filter((t) => Math.abs(t.trackTimeMillis - duration) <= DURATION_TOLERANCE_MS)
-    const apple = near[0]
-    if (near.length !== 1 || !apple || used.has(apple.trackId)) return null
-    used.add(apple.trackId)
+  const { items } = evidence
+  const verifyRoster = () => {
+    if (items.length !== recording.trackCount || new Set(items.map((t) => t.id)).size !== items.length) return null
     if (
       candidate &&
-      !verifiedRecording(item, apple, candidate, barcodeMatched && !artistEdition, recording, artistEdition)
+      (new Set(items.map((t) => t.isrc)).size !== items.length ||
+        new Set(items.map((t) => t.href)).size !== items.length)
     )
       return null
-    if (apple.trackId !== recording.jp.trackId) {
-      if (!matchesOtherTrack(item, item.trackTitle, apple, recording, barcodeMatched, candidate)) return null
-      continue
+    // まず広い許容差で重複を排除し、検索で絞れなかった盤は全曲で誤差 1ms 以内を要求する。
+    const used = new Set<number>()
+    let target: Candidate | null = null
+    for (const item of items) {
+      const duration = item.durationMs
+      if (
+        !positive(duration) ||
+        !text(item.id) ||
+        !UUID.test(item.id) ||
+        !text(item.trackTitle) ||
+        [item.reccoAlbumId, item.albumId].some(
+          (id) => id !== undefined && (!text(id) || id.toLowerCase() !== album.id.toLowerCase()),
+        )
+      )
+        return null
+      const near = recording.audio.filter((t) => Math.abs(t.trackTimeMillis - duration) <= DURATION_TOLERANCE_MS)
+      const apple = near[0]
+      if (near.length !== 1 || !apple || used.has(apple.trackId)) return null
+      used.add(apple.trackId)
+      if (
+        candidate &&
+        !verifiedRecording(item, apple, candidate, barcodeMatched && !artistEdition, recording, artistEdition)
+      )
+        return null
+      if (apple.trackId !== recording.jp.trackId) {
+        if (!matchesOtherTrack(item, item.trackTitle, apple, recording, barcodeMatched, candidate)) return null
+        continue
+      }
+      const itemArtists = item.artists
+      if (
+        candidate &&
+        Array.isArray(itemArtists) &&
+        itemArtists.length === 1 &&
+        isRow(itemArtists[0]) &&
+        text(itemArtists[0].href) &&
+        text(candidate.artist.href) &&
+        itemArtists[0].href !== candidate.artist.href
+      )
+        return null
+      target = matchTrack(item, recordingForMatch)
+      if (!target || (candidate && !sameCandidate(target, candidate))) return null
+      if (!recording.compilation && (target.artist.id !== album.artist.id || target.artist.name !== album.artist.name))
+        return null
     }
-    target = matchTrack(item, recordingForMatch)
-    if (!target || (candidate && !sameCandidate(target, candidate))) return null
-    if (!recording.compilation && (target.artist.id !== album.artist.id || target.artist.name !== album.artist.name))
-      return null
+    if (!target || items.filter((item) => item.isrc === target?.isrc).length !== 1) return null
+    return target.url
   }
-  if (!target || items.filter((item) => item.isrc === target?.isrc).length !== 1) return null
-  return target.url
+  const verified = verifyRoster()
+  if (
+    verified ||
+    candidate ||
+    artistEdition ||
+    !barcodeMatched ||
+    request.backgroundProof === false ||
+    recording.trackCount === 1 ||
+    recording.compilation ||
+    recording.videos.length ||
+    !recording.canVerifyEdition ||
+    !recording.canCheckUpc ||
+    album.released !== recording.released
+  )
+    return verified
+  return findVersionPair(recording, album, upc, items, request)
 }
+
 // 同じ録音が複数盤にある場合も、元の Apple 盤と一致する収録先だけを残す。
 export async function findEditionTrack(recording: Recording, candidates: Candidate[], request: RequestJson) {
   if (!recording.canVerifyEdition || recording.trackCount > 50 || candidates.length > 2) return null
@@ -1224,7 +1525,162 @@ export async function findEditionTrack(recording: Recording, candidates: Candida
   return null
 }
 // 曲候補が得られない場合は、通常のアルバム検索から一意に識別できる盤を調べる。
-export async function findAlbumTrack(recording: Recording, request: RequestJson) {
+export async function findPagedSingle(
+  recording: Recording,
+  data: Row,
+  request: RequestJson,
+  expectedTracks?: readonly Candidate[],
+): Promise<string | null> {
+  if (request.backgroundProof === false) return null
+  if (
+    !recording.canCheckUpc ||
+    !recording.canVerifyEdition ||
+    recording.trackCount !== 1 ||
+    recording.compilation ||
+    recording.videos.length ||
+    !isAppleTrack(recording.jp) ||
+    recording.jp.discNumber !== 1 ||
+    recording.jp.trackNumber !== 1 ||
+    (request.remaining?.() ?? 0) < 3
+  )
+    return null
+  if (
+    !Array.isArray(data.content) ||
+    !data.content.every(isRow) ||
+    typeof data.totalPages !== 'number' ||
+    !Number.isSafeInteger(data.totalPages) ||
+    typeof data.totalElements !== 'number' ||
+    !Number.isSafeInteger(data.totalElements) ||
+    (data.page !== undefined && data.page !== 0) ||
+    (data.number !== undefined && data.number !== 0)
+  )
+    return null
+  const content = data.content
+  const fullPagedResults =
+    data.totalPages > 1 &&
+    data.totalElements >= 26 &&
+    data.size === 25 &&
+    content.length === 25 &&
+    data.totalPages === Math.ceil(data.totalElements / 25)
+  const fullSinglePageResults =
+    !!expectedTracks &&
+    data.totalPages === 1 &&
+    data.totalElements === content.length &&
+    content.length >= 1 &&
+    content.length <= 25 &&
+    data.size === 25
+  if (!fullPagedResults && !fullSinglePageResults) return null
+  const page = { items: content }
+  const officialNames = [
+    recording.jp.collectionName,
+    recording.collection.collectionName,
+    recording.aliasTitle ? `${recording.aliasTitle} - Single` : null,
+  ].filter((name): name is string => text(name))
+  const albumNames = officialNames
+    .map((name) => strict(name).replace(/\s+-\s+single$/u, ''))
+    .filter((name) => recording.titles.has(name))
+  const candidates = page.items.filter((row) => {
+    const artists = row.artists
+    const hasRecordingArtist =
+      Array.isArray(artists) &&
+      artists.some((artist) => isRow(artist) && text(artist.name) && recording.artists.has(strict(artist.name)))
+    return (
+      text(row.name) &&
+      albumNames.includes(strict(row.name)) &&
+      hasRecordingArtist &&
+      row.releaseDateFormat === 'day' &&
+      day(row.releaseDate) === recording.released
+    )
+  })
+  if (candidates.length !== 1) return null
+  const rawAlbum = candidates[0]
+  if (!rawAlbum) return null
+  const album = matchAlbum(rawAlbum, recording)
+  const artists = rawAlbum.artists
+  const artistRow = Array.isArray(artists) && artists.length === 1 && isRow(artists[0]) ? artists[0] : null
+  if (
+    !album ||
+    !artistRow ||
+    rawAlbum.albumType !== 'single' ||
+    rawAlbum.releaseDateFormat !== 'day' ||
+    day(rawAlbum.releaseDate) !== recording.released ||
+    !text(rawAlbum.href) ||
+    !/^https:\/\/open\.spotify\.com\/album\/[A-Za-z0-9]{22}$/.test(rawAlbum.href) ||
+    !text(artistRow.href) ||
+    !/^https:\/\/open\.spotify\.com\/artist\/[A-Za-z0-9]{22}$/.test(artistRow.href) ||
+    !barcode(rawAlbum)
+  )
+    return null
+  if (
+    page.items.filter((row) => text(row.id) && text(rawAlbum.id) && row.id.toLowerCase() === rawAlbum.id.toLowerCase())
+      .length !== 1
+  )
+    return null
+  const upc = barcode(rawAlbum)
+  if (!upc || !suppliedAppleBarcodeMatches(recording.collection, upc)) return null
+  if ((request.remaining?.() ?? 0) < 3) return null
+  if (!expectedTracks) request.onBackgroundProof?.()
+  const proof = await releaseEvidence(
+    album.id,
+    upc,
+    request,
+    (rows) => matchesAppleRelease(rows, recording, upc) || !!appleSingleRows(rows, recording, upc),
+  )
+  if (proof?.items.length !== 1) return null
+  const [item] = proof.items
+  if (
+    !item ||
+    !text(item.id) ||
+    !UUID.test(item.id) ||
+    [item.reccoAlbumId, item.albumId].some(
+      (id) => id !== undefined && (!text(id) || !UUID.test(id) || id.toLowerCase() !== album.id.toLowerCase()),
+    )
+  )
+    return null
+  const track = matchTrack(item, recording)
+  if (
+    !track ||
+    !text(item.href) ||
+    item.href !== track.url ||
+    !text(item.isrc) ||
+    !sameRegionalArtist(track.artist, album.artist) ||
+    Math.abs((item.durationMs as number) - recording.jp.trackTimeMillis) > 1 ||
+    !(
+      (item.discNumber === undefined && item.trackNumber === undefined) ||
+      (item.discNumber === 1 && item.trackNumber === 1)
+    )
+  )
+    return null
+  if (
+    expectedTracks &&
+    (!strict(String(rawAlbum.name)) ||
+      strict(String(rawAlbum.name)) !== strict(recording.jp.trackName) ||
+      !expectedTracks.some(
+        (expected) =>
+          sameCandidate(expected, track) &&
+          sameRegionalArtist(expected.artist, track.artist) &&
+          expected.url === track.url &&
+          expected.title === recording.jp.trackName,
+      ))
+  )
+    return null
+  if ((request.remaining?.() ?? 0) < 1) return null
+  const reverse = await confirmTrackAlbum(recording, album, upc, track.id, request)
+  const url =
+    reverse &&
+    reverse.id === album.id &&
+    reverse.href === rawAlbum.href &&
+    reverse.albumType === 'single' &&
+    strict(String(reverse.name ?? '')) === strict(String(rawAlbum.name)) &&
+    Array.isArray(reverse.artists) &&
+    reverse.artists.length === 1 &&
+    isRow(reverse.artists[0]) &&
+    reverse.artists[0].href === artistRow.href
+      ? track.url
+      : null
+  return url
+}
+export async function findAlbumTrack(recording: Recording, request: RequestJson, allowPagedSingle = false) {
   if (
     recording.canCheckUpc &&
     recording.canVerifyEdition &&
@@ -1240,7 +1696,19 @@ export async function findAlbumTrack(recording: Recording, request: RequestJson)
     if (single) return single
   }
   if (!recording.canCheckUpc || recording.trackCount > 50) return null
-  const searched = await searchAlbums(recording, request)
+  const raw = await requestAlbums(recording, request)
+  if (
+    allowPagedSingle &&
+    request.backgroundProof &&
+    raw &&
+    isRow(raw) &&
+    raw.totalPages !== 1 &&
+    recording.trackCount === 1 &&
+    (request.remaining?.() ?? 0) >= 3
+  ) {
+    return findPagedSingle(recording, raw, request)
+  }
+  const searched = singlePage(raw)
   const matches = searched.map((row) => matchAlbum(row, recording)).filter((a) => a !== null)
   const album = matches[0]
   if (

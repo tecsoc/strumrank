@@ -9,7 +9,11 @@ export type TrackInput = {
   appleMusicUrl?: string | null
 }
 export type Row = Record<string, unknown>
-export type RequestJson = ((url: URL) => Promise<unknown>) & { remaining?: () => number }
+export type RequestJson = ((url: URL) => Promise<unknown>) & {
+  remaining?: () => number
+  onBackgroundProof?: () => void
+  backgroundProof?: boolean
+}
 export function isRow(value: unknown): value is Row {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -18,6 +22,13 @@ export function positive(value: unknown): value is number {
 }
 export function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+export function barcode(album: Row) {
+  const value = album.upc ?? album.ean
+  if (!text(value) || !/^(?=.*[1-9])(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(value)) return null
+  if (album.ean != null && (!text(album.ean) || album.ean.padStart(14, '0') !== value.padStart(14, '0'))) return null
+  const sum = [...value].reverse().reduce((n, digit, i) => n + Number(digit) * (i % 2 ? 3 : 1), 0)
+  return sum % 10 === 0 ? value : null
 }
 export function strict(value: string) {
   return value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()

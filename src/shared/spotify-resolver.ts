@@ -1,3 +1,4 @@
+import { safeSpotifyTrackUrl } from './links'
 import {
   type Candidate,
   catalogRequest,
@@ -159,6 +160,7 @@ async function findTrack(recording: Recording, request: RequestJson, registratio
   let artistEditionAmbiguous = false
   const eligible = new Map<string, Candidate>()
   let searches = 0
+  let emptyFirstTrackSearch = false
   let completeFilteredSearch = false
   let conflictingRecordings = false
   let localizedCandidate: Candidate | null = null
@@ -213,7 +215,7 @@ async function findTrack(recording: Recording, request: RequestJson, registratio
     }
     if (seen.size || !registration || !recording.canCheckUpc) return null
     const { findAlbumTrack } = await import('./spotify-album-resolver')
-    return findAlbumTrack(recording, request)
+    return findAlbumTrack(recording, request, emptyFirstTrackSearch && searches === 1)
   }
   terms: for (const term of termsToSearch) {
     let filter = canFilter && isAscii(term)
@@ -232,7 +234,17 @@ async function findTrack(recording: Recording, request: RequestJson, registratio
       }
       searches++
       const url = trackSearchUrl(term, filter ? artist : undefined)
-      const { items, paged } = parseSearch(await request(url))
+      const searchData = await request(url)
+      const { items, paged } = parseSearch(searchData)
+      if (searches === 1)
+        emptyFirstTrackSearch =
+          items.length === 0 &&
+          !paged &&
+          recording.trackCount === 1 &&
+          registration &&
+          recording.canVerifyEdition &&
+          recording.canCheckUpc
+      else emptyFirstTrackSearch = false
       completeFilteredSearch = filter && !paged
       if (registration && searches === 2 && paged && (filter || deferredLocalized || deferredAligned)) return null
       if (
@@ -381,7 +393,21 @@ async function findTrack(recording: Recording, request: RequestJson, registratio
         recording.canVerifyEdition
       ) {
         const { findExactTimedSingle } = await import('./spotify-album-resolver')
-        const single = await findExactTimedSingle(recording, items, request)
+        const completeTrackSearch =
+          isRow(searchData) &&
+          searchData.totalPages === 1 &&
+          searchData.totalElements === items.length &&
+          items.length <= 25 &&
+          (searchData.page === undefined || searchData.page === 0) &&
+          (searchData.number === undefined || searchData.number === 0) &&
+          (searchData.size === undefined || searchData.size === 25)
+        const single = await findExactTimedSingle(
+          recording,
+          items,
+          request,
+          completeTrackSearch,
+          registration && conflictingRecordings,
+        )
         if (single !== undefined) return single
       }
       if (
@@ -431,6 +457,65 @@ async function findTrack(recording: Recording, request: RequestJson, registratio
         }
       }
       const pageCandidates = [...seen.values()]
+      const totalElements =
+        isRow(searchData) && typeof searchData.totalElements === 'number' ? searchData.totalElements : 0
+      if (
+        registration &&
+        request.backgroundProof &&
+        searches === 1 &&
+        !filter &&
+        paged &&
+        recording.trackCount === 1 &&
+        term === recording.jp.trackName &&
+        isRow(searchData) &&
+        searchData.page === 0 &&
+        searchData.size === 25 &&
+        Number.isSafeInteger(totalElements) &&
+        totalElements > 25 &&
+        searchData.totalPages === Math.ceil(totalElements / 25) &&
+        (searchData.number === undefined || searchData.number === 0) &&
+        items.length === 25 &&
+        pageCandidates.length >= 3 &&
+        pageCandidates.length <= 25
+      ) {
+        const first = pageCandidates[0]
+        const normalizedHrefs = items.map((row) => safeSpotifyTrackUrl(row.href))
+        const identityCollision = pageCandidates.some(
+          (candidate) =>
+            items.filter(
+              (row, index) =>
+                (typeof row.id === 'string' && row.id.toLowerCase() === candidate.id.toLowerCase()) ||
+                normalizedHrefs[index] === candidate.url,
+            ).length !== 1,
+        )
+        const contradictory = items.some((row) => {
+          const credits = row.artists
+          if (
+            !text(row.trackTitle) ||
+            strict(row.trackTitle) !== strict(recording.jp.trackName) ||
+            !jpAvailable(row.availableCountries) ||
+            !Array.isArray(credits) ||
+            !isRow(credits[0]) ||
+            !text(credits[0].name) ||
+            (credits[0].id !== first?.artist.id && !recording.artists.has(strict(credits[0].name)))
+          )
+            return false
+          return (
+            row.isrc !== first?.isrc ||
+            credits[0].id !== first?.artist.id ||
+            strict(credits[0].name) !== first?.artist.name ||
+            credits[0].href !== first?.artist.href ||
+            typeof row.durationMs !== 'number' ||
+            !Number.isFinite(row.durationMs) ||
+            Math.abs(row.durationMs - (first?.duration ?? 0)) > 1
+          )
+        })
+        if (first && !identityCollision && !contradictory) {
+          const { findRepeatedSingle } = await import('./spotify-album-resolver')
+          const repeated = await findRepeatedSingle(recording, pageCandidates, request)
+          if (repeated) return repeated
+        }
+      }
       if (registration && canVerifyConflictingCompilation(pageCandidates, recording, paged))
         return byEdition(recording, pageCandidates, request)
       if (registration && pageCandidates.length >= 3 && pageCandidates.length <= 25) {
@@ -573,6 +658,8 @@ async function resolve(
   signal: AbortSignal | undefined,
   fetcher: typeof fetch,
   timeoutMs: number,
+  onBackgroundProof?: () => void,
+  backgroundProof = true,
 ) {
   if (signal?.aborted || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return null
   const controller = new AbortController()
@@ -581,6 +668,8 @@ async function resolve(
   const timer = setTimeout(abort, Math.min(timeoutMs, registration ? REGISTRATION_TIMEOUT_MS : CLICK_TIMEOUT_MS))
   try {
     const request = catalogRequest(controller.signal, fetcher)
+    request.onBackgroundProof = onBackgroundProof
+    request.backgroundProof = registration && backgroundProof
     const recording = await identifyRecording(input, request, registration)
     if (!recording || controller.signal.aborted) return null
     const track = await findTrack(recording, request, registration)
@@ -608,6 +697,15 @@ export function resolveSpotifyForRegistration(
   signal?: AbortSignal,
   fetcher: typeof fetch = fetch,
   timeoutMs = REGISTRATION_TIMEOUT_MS,
+  options?: { backgroundProof?: boolean; onBackgroundProof?: () => void },
 ) {
-  return resolve(input, true, signal, fetcher, timeoutMs)
+  return resolve(
+    input,
+    true,
+    signal,
+    fetcher,
+    timeoutMs,
+    options?.onBackgroundProof,
+    options?.backgroundProof !== false,
+  )
 }
