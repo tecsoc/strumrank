@@ -14,7 +14,7 @@ function AddPage() {
   const key = ['searchInput', entry]
   return (
     <main className="mx-auto w-full max-w-[640px] pt-6 sm:pt-12">
-      <h1 className="font-display text-2xl leading-tight sm:text-3xl">曲を検索・追加</h1>
+      <h1 className="page-title text-2xl leading-tight sm:text-3xl">曲を検索・追加</h1>
       <p className="mt-3 mb-5 text-sm text-muted sm:text-base">曲名かアーティスト名で探せます。</p>
       <SongSearch
         key={entry}

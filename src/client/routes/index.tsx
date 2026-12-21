@@ -50,12 +50,12 @@ function RankingPage() {
 
   return (
     <main>
-      <div className="relative flex min-h-28 flex-col justify-center overflow-hidden border-b border-ink py-4 sm:min-h-40">
+      <div className="relative flex min-h-28 flex-col justify-center overflow-hidden border-b border-ink py-4 sm:min-h-40 dark:border-line">
         <div aria-hidden className="pointer-events-none absolute right-0 bottom-0 w-[44%] max-w-[310px]">
           <span className="record" />
           <img src="/guitar.svg" alt="" className="relative w-full" />
         </div>
-        <h1 className="relative font-display text-[clamp(1.25rem,5.9vw,1.75rem)] leading-tight tracking-tight sm:text-[clamp(1.75rem,4.5vw,2.25rem)]">
+        <h1 className="page-title relative text-[clamp(1.25rem,5.9vw,1.75rem)] leading-tight tracking-tight sm:text-[clamp(1.75rem,4.5vw,2.25rem)]">
           弾き語りランキング
         </h1>
         <p className="relative mt-2 text-sm text-muted sm:mt-3 sm:text-base">

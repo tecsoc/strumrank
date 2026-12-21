@@ -40,17 +40,17 @@
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --color-paper: #161416;
-      --color-surface: #211e20;
-      --color-ink: #f8f6f6;
-      --color-muted: #beb7bb;
-      --color-line: #393438;
-      --color-tint: #321d25;
-      --color-pick: #ff829d;
-      --color-pick-ink: #2d101b;
-      --color-action: var(--color-ink);
-      --color-action-ink: var(--color-paper);
-      --color-danger: #ff8a8a;
+      --color-paper: #191a1e;
+      --color-surface: #27292f;
+      --color-ink: #f2f2f3;
+      --color-muted: #c1c4cc;
+      --color-line: #41444c;
+      --color-tint: #30262e;
+      --color-pick: #ff7589;
+      --color-pick-ink: #260911;
+      --color-action: #ce2549;
+      --color-action-ink: #fff;
+      --color-danger: #ff9a90;
     }
   }
 
@@ -99,14 +99,38 @@
 }
 
 @layer components {
+  .page-title {
+    @apply font-display dark:font-sans dark:font-bold;
+  }
+
   .primary-action {
     @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-action px-5 text-sm font-bold text-action-ink transition-colors hover:bg-pick hover:text-pick-ink;
   }
 
   .vote-board {
+    background-color: var(--color-tint);
     --color-nut: color-mix(in srgb, var(--color-ink) 28%, transparent);
     --color-fret: color-mix(in srgb, var(--color-ink) 18%, transparent);
     --color-string: var(--color-fret);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .vote-board,
+    .fret-meter {
+      --color-board: #363943;
+      --color-nut: #bfc2cb;
+      --color-fret: #858996;
+      --color-string: #888d99;
+    }
+
+    .vote-board {
+      background-color: var(--color-board);
+    }
+
+    .fret-meter {
+      --color-nut: #969ba9;
+      --color-string: #646975;
+    }
   }
 
   .record {

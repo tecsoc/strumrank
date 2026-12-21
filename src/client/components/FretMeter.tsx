@@ -22,11 +22,11 @@ export const FretMeter = memo(function FretMeter({ avg }: { avg: number }) {
     <span
       role="img"
       aria-label={`難易度の平均 ${avg.toFixed(1)}`}
-      className="relative block h-5 w-24 shrink-0 overflow-hidden rounded-[3px] bg-board shadow-[inset_0_2px_0_var(--color-board-edge),inset_0_-2px_0_var(--color-board-edge)] max-[360px]:w-20"
+      className="fret-meter relative block h-5 w-24 shrink-0 overflow-hidden rounded-[3px] bg-board shadow-[inset_0_2px_0_var(--color-board-edge),inset_0_-2px_0_var(--color-board-edge)] max-[360px]:w-20 dark:shadow-none"
     >
       <Fingerboard />
       <span
-        className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pick ring-2 ring-white"
+        className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-pick ring-2 ring-paper"
         style={{ left: `${position}%` }}
       />
     </span>

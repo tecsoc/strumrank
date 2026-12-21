@@ -60,7 +60,7 @@ function SongView({ song }: { song: SongDetail }) {
           <Artwork url={song.artworkUrl} size={144} />
         </span>
         <div className="min-w-0">
-          <h1 className="font-display text-[1.375rem] leading-tight wrap-anywhere sm:text-[1.75rem]">{song.title}</h1>
+          <h1 className="page-title text-[1.375rem] leading-tight wrap-anywhere sm:text-[1.75rem]">{song.title}</h1>
           <p className="mt-1 text-muted wrap-anywhere">{song.artist}</p>
           <LikeButton song={song} />
         </div>
@@ -96,16 +96,21 @@ function SongView({ song }: { song: SongDetail }) {
         <h2 id="links" className="text-lg font-bold">
           曲を聴く
         </h2>
-        <div className="mt-2 flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="mt-2 flex flex-wrap items-center gap-2 sm:gap-3 dark:*:h-[46px] dark:*:w-[151px] dark:*:rounded-[10px] dark:sm:*:h-12 dark:sm:*:w-[158px]">
           {/* Apple Music Identity Guidelines: 公式バッジを改変せず、Apple Music へリンクし、他サービスより先に置く */}
           {song.appleMusicUrl && (
-            <a href={song.appleMusicUrl} target="_blank" rel="noopener noreferrer" className="inline-block p-1">
+            <a
+              href={song.appleMusicUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center p-1 dark:bg-muted dark:p-0.5"
+            >
               <img
                 src="/badges/apple-music-ja.svg"
                 alt="Apple Music で聴く"
                 width={140}
                 height={40}
-                className="h-10 w-auto"
+                className="h-10 w-auto dark:h-full"
               />
             </a>
           )}
@@ -203,7 +208,7 @@ function VoteBoard({ song }: { song: SongDetail }) {
       <div className="relative mt-4 grid grid-cols-4">
         <div
           aria-hidden
-          className="vote-board absolute inset-x-0 top-0 h-16 overflow-hidden rounded-lg bg-tint inset-ring inset-ring-ink/15"
+          className="vote-board absolute inset-x-0 top-0 h-16 overflow-hidden rounded-lg inset-ring inset-ring-ink/15"
         >
           <Fingerboard />
         </div>
@@ -217,7 +222,7 @@ function VoteBoard({ song }: { song: SongDetail }) {
             className="group relative flex flex-col items-center gap-2 text-sm font-medium text-ink hover:text-pick focus-visible:ring-2 focus-visible:ring-paper aria-pressed:font-bold aria-pressed:text-pick"
           >
             <span className="flex h-16 w-full items-center justify-center">
-              <span className="grid size-7 place-items-center rounded-full border-2 border-ink bg-surface text-pick-ink transition-transform group-hover:scale-110 group-hover:border-pick group-aria-pressed:scale-110 group-aria-pressed:border-pick group-aria-pressed:bg-pick">
+              <span className="grid size-7 place-items-center rounded-full border-2 border-ink bg-paper text-pick-ink transition-transform group-hover:scale-110 group-hover:border-pick group-aria-pressed:scale-110 group-aria-pressed:border-pick group-aria-pressed:bg-pick dark:border-paper dark:bg-ink dark:ring-2 dark:ring-paper">
                 <svg aria-hidden viewBox="0 0 20 20" fill="none" className="hidden size-4 group-aria-pressed:block">
                   <path
                     d="m3 10 5 5 9-10"
